@@ -1,6 +1,8 @@
 import { Line } from '@react-three/drei';
-import { gridDistanceFt } from '@/core/rules/distance';
+import { useMemo } from 'react';
+import { difficultSquares, moveCostFt, moveCostLabel } from '@/core/rules/movement';
 import { useMapRender } from '@/render/mapRenderContext';
+import { MeasureRuler } from '@/render/MeasureRuler';
 import { TokenView } from '@/render/tokens/TokenView';
 import { usePlayerPointer } from './playerPointer';
 import { usePlayerStore } from './playerStore';
@@ -8,12 +10,17 @@ import { usePlayerStore } from './playerStore';
 const LINE_LIFT_FT = 1;
 const NO_RAYCAST = () => undefined;
 
-/** Ghost of the player's own token at the drop square with the distance by the DM's grid rule. */
+/**
+ * Ghost of the player's own token at the drop square with the movement by the DM's grid rule; difficult
+ * terrain the player was told of (map regions, shared areas) counts double.
+ */
 export function PlayerDragOverlay() {
   const drag = usePlayerPointer((s) => s.drag);
   const rule = usePlayerStore((s) => s.encounter?.ownMoves);
   const combatant = usePlayerStore((s) => s.encounter?.combatants.find((c) => c.id === drag?.combatantId));
+  const markers = usePlayerStore((s) => s.encounter?.markers);
   const { map } = useMapRender();
+  const difficult = useMemo(() => difficultSquares(map, markers ?? []), [map, markers]);
   const moved = drag && (drag.from.x !== drag.to.x || drag.from.y !== drag.to.y);
   return moved && combatant && rule ? (
     <>
@@ -23,7 +30,7 @@ export function PlayerDragOverlay() {
         health={null}
         ghost
         interactive={false}
-        caption={`${gridDistanceFt(drag.from, drag.to, map.grid, rule)} ft`}
+        caption={moveCostLabel(moveCostFt(drag.from, drag.to, map.grid, rule, difficult))}
       />
       <Line
         points={[
@@ -36,4 +43,11 @@ export function PlayerDragOverlay() {
       />
     </>
   ) : null;
+}
+
+/** The player's own ruler, by the DM's diagonal rule; the PHB rule until an encounter names one. */
+export function PlayerRuler() {
+  const measure = usePlayerPointer((s) => s.measure);
+  const rule = usePlayerStore((s) => s.encounter?.diagonalRule ?? '5-5-5');
+  return measure ? <MeasureRuler from={measure.from} to={measure.to} rule={rule} /> : null;
 }

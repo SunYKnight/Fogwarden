@@ -120,6 +120,8 @@ const MODEL_FILE = /\.(glb|gltf)$/i;
 export const PORTRAITS_DIR = 'portraits';
 /** What follows the creature id in the name of a player character's sheet file. */
 export const SHEET_FILE = '.sheet.json';
+/** What follows the creature id in the name of a player character's Aurora Builder build (`<id>.dnd5e`). */
+export const BUILD_FILE = '.dnd5e';
 
 /** A picture in a `portraits/` folder of My content or a pack. */
 export interface PortraitEntry {
@@ -606,6 +608,23 @@ export class Repository {
     return parsed;
   }
 
+  /**
+   * The Aurora Builder file of creature `id` (`<id>.dnd5e` beside the stat block), by pack precedence like
+   * sheets; null when no enabled pack has one.
+   */
+  async characterBuild(id: string): Promise<string | null> {
+    const sources = (await this.kindSources('creature')).shown;
+    const folders = await this.kindFolders('creature', sources);
+    const at = folders.findIndex((entries) => entries.some((e) => !e.isDir && e.name === `${id}${BUILD_FILE}`));
+    const source = sources[at];
+    return source ? this.storage.readText(source.area, `${libraryDir('creature', source)}/${id}${BUILD_FILE}`) : null;
+  }
+
+  /** Writes the Aurora Builder file of creature `id` into `pack` (My content by default). */
+  async storeCharacterBuild(id: string, text: string, pack = MY_CONTENT): Promise<void> {
+    await this.storage.writeText(`${libraryDir('creature', writableSource(pack))}/${id}${BUILD_FILE}`, text);
+  }
+
   // --- maps ---
 
   private async readMap(source: LibrarySource, id: string): Promise<BattleMap> {
@@ -811,13 +830,20 @@ export class Repository {
   async remove(kind: LibraryKind, id: string): Promise<void> {
     const path = kind === 'map' ? mapDir(MY_CONTENT_SOURCE, id) : libraryDocPath(kind, MY_CONTENT_SOURCE, id);
     await this.storage.remove(path);
+    const build = `${libraryDir(kind, MY_CONTENT_SOURCE)}/${id}${BUILD_FILE}`;
+    // A built character's sheet is the build's; both go so a pack's original comes back whole.
+    const built = kind === 'creature' && (await this.storage.exists('data', build));
+    if (built) {
+      await this.storage.remove(build);
+      await this.storage.remove(`${libraryDir(kind, MY_CONTENT_SOURCE)}/${id}${SHEET_FILE}`);
+    }
     if (kind === 'creature') {
       const packs = (await this.installedPacks()).map((p) => p.source).filter((s) => s.pack !== MY_CONTENT);
       const folders = await this.kindFolders(kind, packs);
       if (!folders.some((entries) => docIds(kind, entries).includes(id))) {
         await this.storeCreaturePictures(id, { image: null, token: null });
         const sheet = `${libraryDir(kind, MY_CONTENT_SOURCE)}/${id}${SHEET_FILE}`;
-        if (await this.storage.exists('data', sheet)) {
+        if (!built && (await this.storage.exists('data', sheet))) {
           await this.storage.remove(sheet);
         }
       }
@@ -864,6 +890,7 @@ export class Repository {
       updatedAt: at,
       image: source.image && { ...source.image, asset: remap(source.image.asset) },
       props: source.props.map((p) => ({ ...p, asset: remap(p.asset) })),
+      textures: source.textures?.map((t) => ({ ...t, asset: remap(t.asset) })),
     });
   }
 

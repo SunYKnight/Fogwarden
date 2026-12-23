@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import {
   ABILITIES,
   SPEEDS,
@@ -9,7 +9,10 @@ import {
   type Trait,
 } from '@/core/model';
 import { abilityModifier, formatCr, formatModifier, proficiencyBonusForCr } from '@/core/rules/abilities';
+import { proficiencyForLevel } from '@/core/rules/characterSheet';
 import { averageDice, DiceError } from '@/core/rules/dice';
+import { SpellLink } from '../components/ReferenceLink';
+import { parseSpellList } from './spellList';
 
 const ATTACK_LABEL: Record<AttackKind, string> = {
   'melee-weapon': 'Melee Weapon Attack',
@@ -22,6 +25,37 @@ const ATTACK_LABEL: Record<AttackKind, string> = {
 /** 'animal-handling' → 'Animal Handling'. */
 export function titleCase(text: string): string {
   return text.replace(/(^|[-\s])(\w)/g, (_, gap: string, c: string) => `${gap === '-' ? ' ' : gap}${c.toUpperCase()}`);
+}
+
+/** Proficiency bonus: by level for a player character whose level is known, else by challenge rating. */
+export function creatureProficiency(creature: Pick<Creature, 'kind' | 'level' | 'challenge'>): number {
+  return creature.kind === 'player' && creature.level !== null
+    ? proficiencyForLevel(creature.level)
+    : proficiencyBonusForCr(creature.challenge);
+}
+
+/** Text of a Spellcasting trait: the spells of its lists open their library text, where the library has it. */
+function spellcastingText(text: string): ReactNode[] {
+  return text.split('\n').flatMap((line, i) => {
+    const list = parseSpellList(line);
+    const shown = list ? (
+      <Fragment key={i}>
+        {list.label}
+        {list.parts.map((part, j) =>
+          part.name === null ? (
+            part.text
+          ) : (
+            <SpellLink key={j} name={part.name}>
+              {part.text}
+            </SpellLink>
+          ),
+        )}
+      </Fragment>
+    ) : (
+      line
+    );
+    return i === 0 ? [shown] : ['\n', shown];
+  });
 }
 
 function listLine(label: string, items: string[]): ReactNode {
@@ -84,7 +118,7 @@ function Entry({ entry, suffix, onAttack }: EntryProps) {
           {suffix}.
         </strong>
       </em>{' '}
-      {text}
+      {/spellcasting/i.test(entry.name) ? spellcastingText(text) : text}
     </p>
   );
 }
@@ -153,8 +187,18 @@ export function StatBlock({ creature, onAttack }: { creature: Creature; onAttack
       {listLine('Senses', senses)}
       {listLine('Languages', c.languages.length > 0 ? c.languages : ['—'])}
       <div>
-        <strong>Challenge</strong> {formatCr(c.challenge)} ({c.xp.toLocaleString('en-US')} XP){' '}
-        <strong>Proficiency Bonus</strong> {formatModifier(proficiencyBonusForCr(c.challenge))}
+        {c.kind === 'player' ? (
+          c.level !== null && (
+            <>
+              <strong>Level</strong> {c.level}{' '}
+            </>
+          )
+        ) : (
+          <>
+            <strong>Challenge</strong> {formatCr(c.challenge)} ({c.xp.toLocaleString('en-US')} XP){' '}
+          </>
+        )}
+        <strong>Proficiency Bonus</strong> {formatModifier(creatureProficiency(c))}
       </div>
       <hr />
       {c.traits.map((t, i) => (

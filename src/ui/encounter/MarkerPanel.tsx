@@ -1,102 +1,325 @@
-import type { Encounter } from '@/core/model';
-import { addLog } from '@/state/encounterActions';
+import { useState } from 'react';
+import type { AreaMarker, Encounter, Region } from '@/core/model';
+import { regionEffect } from '@/core/rules/areaEffects';
+import { areaSourceName, describeAreaLife, roundsLeft, setAreaLife, type AreaSource } from '@/state/areaLifetime';
 import { useEncounterStore } from '@/state/encounterStore';
-import { useLibraryStore } from '@/state/libraryStore';
-import { Button, Section } from '../kit';
+import { useRemoteDmStore } from '@/sync/dmMirror';
+import { CheckboxField, NumberField, SelectField, TextField } from '../components/fields';
+import { Button, Section, Term } from '../kit';
+import { EffectBadges, LIGHT_RULES } from './AreaBadges';
+import { endAreaById, patchMapRegion, removeMapRegion } from './areaCommands';
+import { AreaEffectFields } from './AreaEffectFields';
+import { AreaTemplatePicker } from './AreaPicker';
 import { AreaTargets } from './AreaTargets';
-import { startAreaPlacement, useEncounterUi } from './encounterUiStore';
+import { FROM_COMBATANT, FROM_ITEM, FROM_NONE, useEncounterUi } from './encounterUiStore';
+import { MapSwitchPanel } from './MapSwitchPanel';
 
-/** Area templates as buttons; picking one waits for its origin click on the map. */
-export function AreaTemplatePicker({ onPick }: { onPick?: () => void }) {
-  const templates = useLibraryStore((s) => s.listings.marker.listed);
-  const placement = useEncounterUi((s) => s.placement);
-  return templates.length > 0 ? (
-    <div className="area-templates">
-      {templates.map(({ ref, doc }) => (
-        <button
-          key={ref.id}
-          type="button"
-          className={placement?.template.id === doc.id ? 'list-item selected' : 'list-item'}
-          title={`${doc.shape} ${doc.sizeFt} ft, click the map to place`}
-          onClick={() => {
-            startAreaPlacement(doc);
-            onPick?.();
-          }}
-        >
-          <span className="swatch" style={{ background: doc.color }} />
-          <span className="grow">{doc.name}</span>
-          <span className="muted small">
-            {doc.shape} {doc.sizeFt} ft
-          </span>
-        </button>
-      ))}
+/** Region kinds that change the game where they lie; the map editor has the others too. */
+const MAP_EFFECT_KINDS = ['obscured', 'light', 'difficult', 'hazard'] as const;
+type MapEffectKind = (typeof MAP_EFFECT_KINDS)[number];
+const MAP_EFFECT_LABEL: Record<MapEffectKind, string> = {
+  obscured: 'Fog or smoke',
+  light: 'Light or darkness',
+  difficult: 'Difficult terrain',
+  hazard: 'Hazard',
+};
+const LIGHT_LEVELS = Object.keys(LIGHT_RULES) as (keyof typeof LIGHT_RULES)[];
+
+function isMapEffect(region: Region): region is Region & { kind: MapEffectKind } {
+  return MAP_EFFECT_KINDS.some((k) => k === region.kind);
+}
+
+function patchMarker(id: string, label: string, recipe: (marker: AreaMarker) => void): void {
+  useEncounterStore.getState().update((d) => {
+    const marker = d.markers.find((m) => m.id === id);
+    if (marker) recipe(marker);
+  }, label);
+}
+
+function sourceCode(marker: AreaMarker): string {
+  return marker.sourceCombatantId !== undefined
+    ? FROM_COMBATANT + marker.sourceCombatantId
+    : marker.sourceText !== undefined
+      ? FROM_ITEM
+      : FROM_NONE;
+}
+
+/** Name, rules and reminder of an effect that is part of the map; every change is saved into the map. */
+function MapEffectForm({ region }: { region: Region & { kind: MapEffectKind } }) {
+  const patch = (label: string, change: Partial<Region>) => patchMapRegion(region.id, label, change);
+  return (
+    <div className="area-edit">
+      <TextField label="Name" value={region.name} onChange={(name) => patch(`Rename ${region.name}`, { name })} />
+      <SelectField
+        label="Does"
+        value={region.kind}
+        options={MAP_EFFECT_KINDS}
+        format={(k) => MAP_EFFECT_LABEL[k]}
+        onChange={(kind) =>
+          patch(`Kind of ${region.name}`, { kind, light: kind === 'light' ? (region.light ?? 'darkness') : null })
+        }
+      />
+      {region.kind === 'light' && (
+        <SelectField
+          label="Light inside"
+          value={region.light ?? 'darkness'}
+          options={LIGHT_LEVELS}
+          format={(l) => LIGHT_RULES[l].text}
+          onChange={(light) => patch(`Light of ${region.name}`, { light })}
+        />
+      )}
+      <TextField
+        label="Reminder"
+        value={region.notes}
+        onChange={(notes) => patch(`Reminder of ${region.name}`, { notes })}
+      />
+      <p className="muted small">Shape and place change in the map editor (step 3, Areas).</p>
     </div>
-  ) : (
-    <p className="muted">Create area templates in the Compendium first.</p>
   );
 }
 
-/** Areas tab: placed markers with player visibility and removal, plus the template picker. */
-export function MarkerPanel({ encounter }: { encounter: Encounter }) {
-  const update = useEncounterStore((s) => s.update);
-  const targetsId = useEncounterUi((s) => s.areaTargetsId);
-  const selected = encounter.markers.find((m) => m.id === targetsId);
-
+/** Effects that are part of the place: regions of the map, the same in every encounter on it. */
+function MapEffects() {
+  const regions = useEncounterStore((s) => s.map?.regions);
+  const desktop = useRemoteDmStore((s) => s.host === null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const effects = (regions ?? []).filter(isMapEffect);
   return (
-    <div className="col">
-      {selected && <AreaTargets key={selected.id} marker={selected} encounter={encounter} />}
-      <Section title={`On the map (${encounter.markers.length})`}>
-        <div className="list">
-          {encounter.markers.map((m) => (
-            <div key={m.id} className={m.id === targetsId ? 'list-item selected' : 'list-item'}>
-              <span className="swatch" style={{ background: m.color }} />
-              <span className="grow">
-                {m.label}{' '}
-                <span className="muted small">
-                  {m.shape} {m.sizeFt} ft
-                </span>
-              </span>
+    <Section title={`Map (always there) · ${effects.length}`} collapsible>
+      <div className="list">
+        {effects.map((region) => (
+          <div key={region.id} className="area-row">
+            <div className="row">
+              <span className="swatch" style={{ background: region.color }} />
+              <span className="grow">{region.name}</span>
+              <EffectBadges effect={regionEffect(region)} />
               <Button
-                icon="users"
-                label={m.id === targetsId ? 'Hide targets' : 'Targets, saves and damage'}
+                icon={region.hiddenFromPlayers ? 'eyeOff' : 'eye'}
+                label={region.hiddenFromPlayers ? 'Hidden from players' : 'Visible to players'}
                 iconOnly
                 variant="ghost"
-                active={m.id === targetsId}
-                onClick={() => useEncounterUi.setState({ areaTargetsId: m.id === targetsId ? null : m.id })}
+                active={!region.hiddenFromPlayers}
+                disabled={!desktop}
+                onClick={() =>
+                  patchMapRegion(region.id, `${region.hiddenFromPlayers ? 'Show' : 'Hide'} ${region.name}`, {
+                    hiddenFromPlayers: !region.hiddenFromPlayers,
+                  })
+                }
               />
               <Button
-                icon={m.visibleToPlayers ? 'eye' : 'eyeOff'}
-                label={m.visibleToPlayers ? 'Visible to players' : 'Hidden from players'}
+                icon="edit"
+                label={`Edit ${region.name}`}
                 iconOnly
                 variant="ghost"
-                active={m.visibleToPlayers}
-                onClick={() =>
-                  update(
-                    (d) => void (d.markers.find((x) => x.id === m.id)!.visibleToPlayers = !m.visibleToPlayers),
-                    `${m.visibleToPlayers ? 'Hide' : 'Show'} ${m.label}`,
-                  )
-                }
+                active={editingId === region.id}
+                disabled={!desktop}
+                onClick={() => setEditingId(editingId === region.id ? null : region.id)}
               />
               <Button
                 icon="trash"
-                label="Remove marker"
+                label={`Remove ${region.name} from the map`}
                 iconOnly
                 variant="ghost"
-                onClick={() =>
-                  update((d) => {
-                    d.markers = d.markers.filter((x) => x.id !== m.id);
-                    addLog(d, 'note', `${m.label} removed`);
-                  }, `Remove ${m.label}`)
-                }
+                disabled={!desktop}
+                onClick={() => removeMapRegion(region)}
               />
             </div>
-          ))}
-          {encounter.markers.length === 0 && <p className="muted small">No areas placed yet.</p>}
+            <div className="area-row-sub muted small">{MAP_EFFECT_LABEL[region.kind].toLowerCase()} · no end</div>
+            {editingId === region.id && desktop && <MapEffectForm region={region} />}
+          </div>
+        ))}
+        {effects.length === 0 && (
+          <p className="muted small">
+            Nothing is part of this place yet. Place an area with “Lasts: Always”, or draw regions in the map editor.
+          </p>
+        )}
+        {!desktop && effects.length > 0 && (
+          <p className="muted small">Only the desktop app changes what is part of the map.</p>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+/** Label, lifetime, source and rules of a cast or thrown area; every committed field is one undo step. */
+function PlacedAreaForm({ marker, encounter }: { marker: AreaMarker; encounter: Encounter }) {
+  const names = new Map(encounter.combatants.map((c) => [FROM_COMBATANT + c.id, c.name]));
+  const from = sourceCode(marker);
+  const rounds = marker.expires ? roundsLeft(encounter, marker.expires) : null;
+  const source = (code: string): AreaSource =>
+    code.startsWith(FROM_COMBATANT)
+      ? { kind: 'combatant', id: code.slice(FROM_COMBATANT.length) }
+      : code === FROM_ITEM
+        ? { kind: 'text', text: marker.sourceText ?? 'Item' }
+        : { kind: 'none' };
+  // Lifetime and source hang together (concentration needs a caster), so
+  // they change through one rule.
+  const life = (change: { rounds?: number | null; concentration?: boolean; source?: AreaSource }) =>
+    useEncounterStore.getState().update(
+      (d) =>
+        setAreaLife(d, marker.id, {
+          rounds,
+          concentration: marker.concentration === true,
+          source: source(from),
+          ...change,
+        }),
+      `Change ${marker.label}`,
+    );
+  return (
+    <div className="area-edit">
+      <TextField
+        label="Name"
+        value={marker.label}
+        onChange={(label) => patchMarker(marker.id, `Rename ${marker.label}`, (m) => void (m.label = label))}
+      />
+      <SelectField
+        label="From"
+        value={from}
+        options={[FROM_NONE, ...names.keys(), FROM_ITEM]}
+        format={(code) => (code === FROM_NONE ? 'Nobody' : code === FROM_ITEM ? 'An item or trap' : names.get(code)!)}
+        onChange={(code) => life({ source: source(code) })}
+      />
+      {from === FROM_ITEM && (
+        <TextField
+          label="Item"
+          value={marker.sourceText ?? ''}
+          onChange={(text) => life({ source: { kind: 'text', text } })}
+        />
+      )}
+      <CheckboxField
+        label="Ends after rounds"
+        value={rounds !== null}
+        onChange={(on) => life({ rounds: on ? 10 : null })}
+      />
+      {rounds !== null && (
+        <NumberField
+          label="Rounds left"
+          min={1}
+          max={14400}
+          value={rounds}
+          onChange={(v) => life({ rounds: Math.round(v) })}
+        />
+      )}
+      {marker.sourceCombatantId !== undefined && (
+        <CheckboxField
+          label="Concentration"
+          value={marker.concentration === true}
+          onChange={(concentration) => life({ concentration })}
+        />
+      )}
+      <p className="muted small">
+        <Term k="areaDuration">Rounds</Term> count down by themselves; an area held by{' '}
+        <Term k="concentration">concentration</Term> ends when its caster loses it.
+      </p>
+      <AreaEffectFields
+        effect={marker.effect}
+        onChange={(effect) =>
+          patchMarker(marker.id, `Rules of ${marker.label}`, (m) => {
+            delete m.effect;
+            if (effect) m.effect = effect;
+          })
+        }
+      />
+    </div>
+  );
+}
+
+function PlacedAreaRow({ marker, encounter }: { marker: AreaMarker; encounter: Encounter }) {
+  const targetsId = useEncounterUi((s) => s.areaTargetsId);
+  const [editing, setEditing] = useState(false);
+  const listed = marker.id === targetsId;
+  return (
+    <div className={listed ? 'area-row selected' : 'area-row'}>
+      <div className="row">
+        <span className="swatch" style={{ background: marker.color }} />
+        <span className="grow">{marker.label}</span>
+        <EffectBadges effect={marker.effect} />
+        <Button
+          icon="users"
+          label={listed ? 'Hide targets' : 'Targets, saves and damage'}
+          iconOnly
+          variant="ghost"
+          active={listed}
+          onClick={() => useEncounterUi.setState({ areaTargetsId: listed ? null : marker.id })}
+        />
+        <Button
+          icon={marker.visibleToPlayers ? 'eye' : 'eyeOff'}
+          label={marker.visibleToPlayers ? 'Visible to players' : 'Hidden from players (still shapes their fog)'}
+          iconOnly
+          variant="ghost"
+          active={marker.visibleToPlayers}
+          onClick={() =>
+            patchMarker(
+              marker.id,
+              `${marker.visibleToPlayers ? 'Hide' : 'Show'} ${marker.label}`,
+              (m) => void (m.visibleToPlayers = !marker.visibleToPlayers),
+            )
+          }
+        />
+        <Button
+          icon="edit"
+          label={`Edit ${marker.label}`}
+          iconOnly
+          variant="ghost"
+          active={editing}
+          onClick={() => setEditing(!editing)}
+        />
+        <Button
+          icon="trash"
+          label={`End ${marker.label}`}
+          iconOnly
+          variant="ghost"
+          onClick={() => endAreaById(marker.id)}
+        />
+      </div>
+      <div className="area-row-sub muted small">
+        {marker.shape} {marker.sizeFt} ft · {describeAreaLife(encounter, marker)}
+      </div>
+      {editing && <PlacedAreaForm marker={marker} encounter={encounter} />}
+    </div>
+  );
+}
+
+/** Areas cast or thrown during play, under the creature or item they come from. */
+function PlacedAreas({ encounter }: { encounter: Encounter }) {
+  const sources = [...new Set(encounter.markers.map((m) => areaSourceName(encounter, m)))];
+  return (
+    <Section title={`Cast and thrown · ${encounter.markers.length}`}>
+      {sources.map((source) => (
+        <div key={source} className="area-source">
+          <h4 className="area-group">{source === '' ? 'No source' : source}</h4>
+          <div className="list">
+            {encounter.markers
+              .filter((m) => areaSourceName(encounter, m) === source)
+              .map((m) => (
+                <PlacedAreaRow key={m.id} marker={m} encounter={encounter} />
+              ))}
+          </div>
         </div>
-      </Section>
-      <Section title="Place an area">
+      ))}
+      {encounter.markers.length === 0 && (
+        <p className="muted small">Nothing cast or thrown yet. Pick an area below and click the map.</p>
+      )}
+    </Section>
+  );
+}
+
+/**
+ * Areas tab: what is part of the place (map), what was cast or thrown (encounter) with who made it and how
+ * long it lasts, the picker for new areas, and the map's lights and doors.
+ */
+export function MarkerPanel({ encounter }: { encounter: Encounter }) {
+  const targetsId = useEncounterUi((s) => s.areaTargetsId);
+  const selected = encounter.markers.find((m) => m.id === targetsId);
+  return (
+    <div className="col">
+      {selected && <AreaTargets key={selected.id} marker={selected} encounter={encounter} />}
+      <PlacedAreas encounter={encounter} />
+      <MapEffects />
+      <Section title="Place an area" collapsible>
         <AreaTemplatePicker />
       </Section>
+      <MapSwitchPanel encounter={encounter} />
     </div>
   );
 }

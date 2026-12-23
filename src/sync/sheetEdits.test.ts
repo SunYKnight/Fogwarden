@@ -7,6 +7,7 @@ import {
   PARTY_VIEW,
   type Combatant,
   type PlayerFeatures,
+  type PlayerChange,
   type SheetEdit,
 } from '@/core/model';
 import { sheetFromCreature } from '@/core/rules/characterSheet';
@@ -110,7 +111,7 @@ describe('sheet overlay', () => {
 });
 
 describe('handleSheetEdit', () => {
-  const notices: { view: string; text: string; settles?: SheetEdit }[] = [];
+  const notices: { view: string; text: string; settles?: PlayerChange }[] = [];
   const replies: SyncPayload[] = [];
   const reply = (payload: SyncPayload) => replies.push(payload);
   let stopNotices: () => void = () => undefined;
@@ -204,5 +205,96 @@ describe('handleSheetEdit', () => {
     expect(hp()?.current).toBe(10);
     const text = 'Not changed, the DM changed it meanwhile: Thorin: HP 12 → 7';
     expect(notices).toEqual([{ view: thorin.id, text, settles: { field: 'hp', value: 7 } }]);
+  });
+});
+
+describe('own conditions and concentration', () => {
+  const replies: SyncPayload[] = [];
+  const reply = (payload: SyncPayload) => replies.push(payload);
+  const thorinNow = () => useEncounterStore.getState().encounter?.combatants.find((c) => c.id === thorin.id);
+  const selfEffect = (edit: PlayerChange, combatantId = thorin.id) => ({ combatantId, edit });
+  const poisoned: PlayerChange = { field: 'condition', condition: 'poisoned', value: true };
+
+  beforeEach(() => {
+    useAppStore.setState({ repository: new Repository(new MemoryStorage()) });
+    vi.spyOn(useAppStore.getState(), 'notify').mockImplementation(() => undefined);
+    useEncounterStore.getState().open(encounter, null);
+    const views = [{ id: thorin.id, name: 'Thorin' }];
+    useViewLinksStore.setState({
+      views,
+      linked: views,
+      campaignId: 'c1',
+      features: { ...features, selfEffects: 'auto' },
+    });
+    usePlayerDataStore.setState({ campaignId: 'c1', overlays: { [thorin.id]: emptyPlayerSheet() } });
+  });
+
+  afterEach(() => {
+    replies.length = 0;
+    vi.restoreAllMocks();
+    resetPlayerData();
+    useEncounterStore.getState().close();
+    useViewLinksStore.setState({ campaignId: null, features: noPlayerFeatures() });
+  });
+
+  it('sets a condition at once as one undo step with a log line', () => {
+    handleSheetEdit(thorin.id, selfEffect(poisoned), reply);
+    expect(thorinNow()?.conditions).toEqual(['poisoned']);
+    expect(useEncounterStore.getState().encounter?.log.at(-1)?.text).toBe('Thorin: poisoned (player)');
+    expect(useEncounterStore.getState().undo()).toBe('Thorin: poisoned');
+    expect(thorinNow()?.conditions).toEqual([]);
+  });
+
+  it('names the spell of a concentration in the log and refuses it at 0 HP', () => {
+    const concentrate: PlayerChange = { field: 'concentration', spell: ' Bless ', value: true };
+    handleSheetEdit(thorin.id, selfEffect(concentrate), reply);
+    expect(thorinNow()?.concentrating).toBe(true);
+    expect(useEncounterStore.getState().encounter?.log.at(-1)?.text).toBe('Thorin: concentrating on Bless (player)');
+    handleSheetEdit(thorin.id, selfEffect({ ...concentrate, value: false }), reply);
+    expect(thorinNow()?.concentrating).toBe(false);
+    useEncounterStore.getState().update((d) => void (d.combatants[0]!.hp.current = 0));
+    handleSheetEdit(thorin.id, selfEffect(concentrate), reply);
+    expect(thorinNow()?.concentrating).toBe(false);
+    expect(replies.at(-1)).toEqual({
+      type: 'notice',
+      text: 'Not changed: nobody concentrates at 0 HP',
+      settles: concentrate,
+    });
+  });
+
+  it('follows its own switch, not the sheet edit one', () => {
+    useViewLinksStore.setState({ features: { ...features, sheetEdits: 'auto', selfEffects: 'off' } });
+    handleSheetEdit(thorin.id, selfEffect(poisoned), reply);
+    expect(thorinNow()?.conditions).toEqual([]);
+    const text = 'Not changed: players may not set their own conditions';
+    expect(replies).toEqual([{ type: 'notice', text, settles: poisoned }]);
+  });
+
+  it('refuses another character', () => {
+    const check = checkSheetEdit(context({ features: { ...features, selfEffects: 'auto' } }), thorin.id, {
+      combatantId: elara.id,
+      edit: poisoned,
+    });
+    expect(check).toEqual({ refused: 'that sheet belongs to another view' });
+  });
+
+  it('queues in approve mode like a sheet edit and applies on accept', () => {
+    useViewLinksStore.setState({ features: { ...features, selfEffects: 'approve' } });
+    handleSheetEdit(thorin.id, selfEffect(poisoned), reply);
+    expect(thorinNow()?.conditions).toEqual([]);
+    const pending = usePlayerDataStore.getState().pending;
+    expect(pending.map((p) => [p.text, p.edit])).toEqual([['Thorin: poisoned', poisoned]]);
+    expect(replies.at(-1)).toEqual({ type: 'notice', text: 'Waiting for the DM: Thorin: poisoned' });
+    acceptSheetEdit(pending[0]!.id);
+    expect(thorinNow()?.conditions).toEqual(['poisoned']);
+    expect(useEncounterStore.getState().undo()).toBe('Thorin: poisoned');
+  });
+
+  it('takes a queued condition back when the player switches it back', () => {
+    useViewLinksStore.setState({ features: { ...features, selfEffects: 'approve' } });
+    handleSheetEdit(thorin.id, selfEffect(poisoned), reply);
+    handleSheetEdit(thorin.id, selfEffect({ ...poisoned, value: false }), reply);
+    expect(usePlayerDataStore.getState().pending).toEqual([]);
+    expect(replies.at(-1)).toMatchObject({ type: 'notice', text: 'Taken back: Thorin: poisoned' });
   });
 });

@@ -1,15 +1,20 @@
 import { isTauri } from '@tauri-apps/api/core';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { itemSubtitle, type Item } from '@/core/items';
+import { useEffect, useMemo, useRef, useState, type ComponentType, type MouseEvent, type ReactNode } from 'react';
+import { create } from 'zustand';
+import { itemSubtitle } from '@/core/items';
+import { nowIso } from '@/core/model';
 import { spellSubtitle } from '@/core/spells';
+import { MY_CONTENT } from '@/data/packs';
 import type { LibraryDocs, LibraryEntry } from '@/data/repository';
 import { useAppStore } from '@/state/appStore';
-import { useLibraryStore } from '@/state/libraryStore';
-import { Markdown } from '../components/Markdown';
-import { Button, EmptyState, type IconName } from '../kit';
+import { packName, useLibraryStore } from '@/state/libraryStore';
+import { Button, confirmDialog, EmptyState, openContextMenu, type IconName, type MenuItem } from '../kit';
 import { openAuroraImport, openDndApiImport } from './compendiumUi';
 import { FilterRow, FilterSelect, type FilterChip } from './FilterRow';
 import { OriginBadge } from './OriginBadge';
+import { ItemEditorDialog, SpellEditorDialog, type ReferenceEditorProps } from './ReferenceEditorDialog';
+import { formatLevel, itemFacts, itemKind, SPELL_LEVELS, spellFacts, type ReferenceKind } from './referenceForm';
+import { ReferenceView } from './ReferenceView';
 import { SplitButton } from './SplitButton';
 import { activateOnKey } from './listRow';
 
@@ -24,25 +29,108 @@ export function distinct(values: string[]): string[] {
 
 const AURORA_TITLE = isTauri() ? undefined : 'Needs the desktop app';
 
-/** Compendium header actions of the Items and Spells tabs: both only come from imports and packs. */
-export function ReferenceActions() {
+interface ReferenceUiState {
+  /** What the editor dialog is open on; `id` null writes a new entry. */
+  editing: { kind: ReferenceKind; id: string | null } | null;
+}
+
+// The header action opens the editor; the tab's list renders it and selects
+// what it saved.
+const useReferenceUi = create<ReferenceUiState>(() => ({ editing: null }));
+
+function openEditor(kind: ReferenceKind, id: string | null): void {
+  useReferenceUi.setState({ editing: { kind, id } });
+}
+
+function closeEditor(): void {
+  useReferenceUi.setState({ editing: null });
+}
+
+/** Compendium header actions of the Items and Spells tabs: write an entry, or import the books' ones. */
+function ReferenceActions({ kind }: { kind: ReferenceKind }) {
   const navigate = useAppStore((s) => s.navigate);
   return (
-    <SplitButton
-      icon="download"
-      label="Import from the D&D 5e API…"
-      onClick={openDndApiImport}
-      menuLabel="More ways to add content"
-      items={[
-        { label: 'Import from Aurora Builder…', icon: 'upload', disabled: !isTauri(), run: openAuroraImport },
-        {
-          label: 'Manage content packs…',
-          icon: 'package',
-          run: () => navigate({ page: 'settings', section: 'content' }),
-        },
-      ]}
-    />
+    <>
+      <Button icon="plus" label={`New ${kind}`} variant="primary" onClick={() => openEditor(kind, null)} />
+      <SplitButton
+        icon="download"
+        label="Import from the D&D 5e API…"
+        onClick={openDndApiImport}
+        menuLabel="More ways to add content"
+        items={[
+          { label: 'Import from Aurora Builder…', icon: 'upload', disabled: !isTauri(), run: openAuroraImport },
+          {
+            label: 'Manage content packs…',
+            icon: 'package',
+            run: () => navigate({ page: 'settings', section: 'content' }),
+          },
+        ]}
+      />
+    </>
   );
+}
+
+export function ItemActions() {
+  return <ReferenceActions kind="item" />;
+}
+
+export function SpellActions() {
+  return <ReferenceActions kind="spell" />;
+}
+
+/** Duplicate, delete or revert, and the row menu of library items and spells; `select` shows a new duplicate. */
+function useReferenceActions<K extends ReferenceKind>(kind: K, select: (id: string) => void) {
+  const repository = useAppStore((s) => s.repository);
+  const reportError = useAppStore((s) => s.reportError);
+  const refresh = useLibraryStore((s) => s.refresh);
+
+  const duplicate = async (doc: LibraryDocs[K]) => {
+    const at = nowIso();
+    const name = `${doc.name} copy`;
+    const id = await repository.newLibraryId(kind, name);
+    const stored = await repository.save(kind, { ...doc, id, name, createdAt: at, updatedAt: at });
+    await refresh(kind);
+    select(stored.id);
+    useAppStore.getState().notify(`Created "${stored.name}"`);
+  };
+
+  /** Deletes a My content entry or reverts the user's copy of a pack entry, after asking. */
+  const remove = async ({ ref, doc, overrides }: LibraryEntry<K>) => {
+    const original = overrides[0] && packName(useLibraryStore.getState().packs, overrides[0]);
+    const ok = await confirmDialog(
+      original
+        ? {
+            title: 'Revert to pack version',
+            message: `Your copy of "${doc.name}" is deleted and the version from "${original}" comes back.`,
+            confirmLabel: 'Revert',
+            danger: true,
+          }
+        : {
+            title: `Delete ${kind}`,
+            message: `"${doc.name}" is removed from your compendium.`,
+            confirmLabel: `Delete ${kind}`,
+            danger: true,
+          },
+    );
+    if (ok) {
+      await repository.remove(kind, ref.id);
+      await refresh(kind);
+    }
+  };
+
+  const menuItems = (entry: LibraryEntry<K>): MenuItem[] => [
+    { label: 'Edit', icon: 'edit', run: () => openEditor(kind, entry.ref.id) },
+    { label: 'Duplicate', icon: 'copy', run: () => duplicate(entry.doc).catch(reportError) },
+    {
+      label: entry.overrides.length > 0 ? 'Revert to pack version' : 'Delete',
+      icon: entry.overrides.length > 0 ? 'undo' : 'trash',
+      danger: true,
+      disabled: entry.pack !== MY_CONTENT,
+      run: () => remove(entry).catch(reportError),
+    },
+  ];
+
+  return { duplicate, remove, menuItems };
 }
 
 /** Chip for a select filter that is set; `clear` resets it to "any". */
@@ -50,10 +138,13 @@ function selectChip(value: string, label: string, clear: () => void): FilterChip
   return value === '' ? [] : [{ label, clear }];
 }
 
-interface SplitProps<K extends 'item' | 'spell'> {
+interface SplitProps<K extends ReferenceKind> {
+  /** Also the noun of the texts: "item", "spell". */
+  kind: K;
   icon: IconName;
-  noun: string;
-  total: number;
+  /** Every entry of the tab; the selection stays readable while filters hide its row. */
+  listed: LibraryEntry<K>[];
+  /** `listed` after search and filters. */
   entries: LibraryEntry<K>[];
   search: { label: string; value: string; onChange: (text: string) => void };
   chips: FilterChip[];
@@ -62,20 +153,36 @@ interface SplitProps<K extends 'item' | 'spell'> {
   reset: () => void;
   describe: (doc: LibraryDocs[K]) => string;
   facts: (doc: LibraryDocs[K]) => [string, string][];
+  /** Dialog that writes a new entry or changes one. */
+  Editor: ComponentType<ReferenceEditorProps<K>>;
   /** Entry selected and scrolled to on mount. */
   initialId?: string;
 }
 
-/** List left (filters, rows), preview right (name, subtitle, facts, description). */
-function ReferenceSplit<K extends 'item' | 'spell'>(props: SplitProps<K>) {
-  const { icon, noun, total, entries, search, chips, filters, reset, describe, facts, initialId } = props;
+/** List left (filters, rows), preview right (actions, name, subtitle, facts, description). */
+function ReferenceSplit<K extends ReferenceKind>(props: SplitProps<K>) {
+  const { kind, icon, listed, entries, search, chips, filters, reset, describe, facts, Editor, initialId } = props;
+  const reportError = useAppStore((s) => s.reportError);
   const [selectedId, setSelectedId] = useState<string | null>(initialId ?? null);
+  const actions = useReferenceActions(kind, setSelectedId);
+  const editing = useReferenceUi((s) => (s.editing?.kind === kind ? s.editing : null));
   const list = useRef<HTMLDivElement>(null);
+  // On mount, and when a save, rename or duplicate moved the selected row.
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
-  }, []);
-  const selected = entries.find((e) => e.ref.id === selectedId);
-  const doc = selected?.doc;
+  }, [selectedId, listed]);
+  // An editor left open must not come back with the tab.
+  useEffect(() => closeEditor, []);
+  const total = listed.length;
+  const selected = listed.find((e) => e.ref.id === selectedId);
+  const edited = listed.find((e) => e.ref.id === editing?.id);
+
+  const showMenu = (e: MouseEvent, entry: LibraryEntry<K>) => {
+    e.preventDefault();
+    setSelectedId(entry.ref.id);
+    openContextMenu(e.clientX, e.clientY, actions.menuItems(entry));
+  };
+
   return (
     <div className="compendium-split">
       <div className="compendium-list">
@@ -86,7 +193,7 @@ function ReferenceSplit<K extends 'item' | 'spell'>(props: SplitProps<K>) {
           {entries.length} of {total}
           {entries.length > MAX_ROWS && `, showing ${MAX_ROWS}: refine the search`}
         </span>
-        <div className="list" role="listbox" aria-label={`${noun}s`} ref={list}>
+        <div className="list" role="listbox" aria-label={`${kind}s`} ref={list}>
           {entries.slice(0, MAX_ROWS).map((entry) => (
             <div
               key={entry.ref.id}
@@ -95,7 +202,9 @@ function ReferenceSplit<K extends 'item' | 'spell'>(props: SplitProps<K>) {
               aria-selected={entry.ref.id === selectedId}
               className={entry.ref.id === selectedId ? 'list-item selected' : 'list-item'}
               onClick={() => setSelectedId(entry.ref.id)}
+              onDoubleClick={() => openEditor(kind, entry.ref.id)}
               onKeyDown={activateOnKey(() => setSelectedId(entry.ref.id))}
+              onContextMenu={(e) => showMenu(e, entry)}
             >
               <span className="row-name">{entry.doc.name}</span>
               <span className="muted row-detail" title={describe(entry.doc)}>
@@ -110,16 +219,12 @@ function ReferenceSplit<K extends 'item' | 'spell'>(props: SplitProps<K>) {
         {entries.length === 0 && (
           <EmptyState
             icon={icon}
-            title={total === 0 ? `No ${noun}s yet.` : `No ${noun}s match the filters.`}
+            title={total === 0 ? `No ${kind}s yet.` : `No ${kind}s match the filters.`}
             action={
               total === 0 ? (
                 <>
-                  <Button
-                    icon="download"
-                    label="Import from the D&D 5e API…"
-                    variant="primary"
-                    onClick={openDndApiImport}
-                  />
+                  <Button icon="plus" label={`New ${kind}`} onClick={() => openEditor(kind, null)} />
+                  <Button icon="download" label="Import from the D&D 5e API…" onClick={openDndApiImport} />
                   <Button
                     icon="upload"
                     label="Import from Aurora Builder…"
@@ -133,45 +238,58 @@ function ReferenceSplit<K extends 'item' | 'spell'>(props: SplitProps<K>) {
               )
             }
           >
-            {total === 0 && `${noun[0]!.toUpperCase()}${noun.slice(1)}s come from packs or files in your library.`}
+            {total === 0 && `Write your own, or import the SRD ${kind}s from the D&D 5e API.`}
           </EmptyState>
         )}
       </div>
       <div className="creature-preview">
-        {selected && doc ? (
+        {selected ? (
           <div className="col" key={selected.ref.id}>
             <div className="row">
-              <strong className="grow">{doc.name}</strong>
               <OriginBadge entry={selected} />
+              <div className="spacer" />
+              <Button icon="edit" label="Edit" onClick={() => openEditor(kind, selected.ref.id)} />
+              <Button
+                icon="copy"
+                label="Duplicate"
+                onClick={() => actions.duplicate(selected.doc).catch(reportError)}
+              />
+              {selected.pack === MY_CONTENT && (
+                <Button
+                  icon={selected.overrides.length > 0 ? 'undo' : 'trash'}
+                  label={selected.overrides.length > 0 ? 'Revert' : 'Delete'}
+                  variant="danger"
+                  onClick={() => actions.remove(selected).catch(reportError)}
+                />
+              )}
             </div>
-            <em className="muted">{describe(doc)}</em>
-            <dl className="reference-facts">
-              {facts(doc)
-                .filter(([, value]) => value !== '')
-                .map(([label, value]) => (
-                  <div key={label}>
-                    <dt>{label}</dt>
-                    <dd>{value}</dd>
-                  </div>
-                ))}
-            </dl>
-            <Markdown text={doc.description} empty="No description." />
+            <ReferenceView
+              name={selected.doc.name}
+              subtitle={describe(selected.doc)}
+              facts={facts(selected.doc)}
+              description={selected.doc.description}
+            />
           </div>
         ) : (
-          <EmptyState icon={icon} title={`Select a ${noun} to read it.`} />
+          <EmptyState icon={icon} title={`Select a ${kind} to read it.`} />
         )}
       </div>
+      {editing && (editing.id === null || edited) && (
+        <Editor
+          entry={edited ?? null}
+          onClose={closeEditor}
+          onSaved={(id) => {
+            setSelectedId(id);
+            closeEditor();
+          }}
+        />
+      )}
     </div>
   );
 }
 
 const NO_ITEM_FILTER = { text: '', type: '', rarity: '', source: '' };
 const formatRarity = (r: string) => (r === MUNDANE ? 'Mundane' : r);
-
-/** "Weapon (martial melee)" → "Weapon": the filter groups by the part before details. */
-function itemKind(item: Item): string {
-  return item.type.replace(/\s*\(.*$/, '');
-}
 
 /** Compendium tab Items: mundane and magic items with search, type and rarity filters. */
 export function ItemLibrary({ entryId }: { entryId?: string }) {
@@ -198,8 +316,9 @@ export function ItemLibrary({ entryId }: { entryId?: string }) {
   return (
     <ReferenceSplit<'item'>
       icon="shield"
-      noun="item"
-      total={listing.listed.length}
+      kind="item"
+      listed={listing.listed}
+      Editor={ItemEditorDialog}
       initialId={entryId}
       entries={entries}
       search={{ label: 'Search items', value: filter.text, onChange: (text) => setFilter({ ...filter, text }) }}
@@ -212,11 +331,7 @@ export function ItemLibrary({ entryId }: { entryId?: string }) {
       ]}
       reset={() => setFilter(NO_ITEM_FILTER)}
       describe={itemSubtitle}
-      facts={(item) => [
-        ['Cost', item.cost],
-        ['Weight', item.weight],
-        ['Source', item.source],
-      ]}
+      facts={itemFacts}
       filters={
         <>
           <FilterSelect
@@ -248,7 +363,6 @@ export function ItemLibrary({ entryId }: { entryId?: string }) {
 }
 
 const NO_SPELL_FILTER = { text: '', level: '', school: '', className: '', source: '' };
-const formatLevel = (l: string) => (l === '0' ? 'Cantrip' : `Level ${l}`);
 
 /** Compendium tab Spells: search with level, school and class filters. */
 export function SpellLibrary({ entryId }: { entryId?: string }) {
@@ -276,8 +390,9 @@ export function SpellLibrary({ entryId }: { entryId?: string }) {
   return (
     <ReferenceSplit<'spell'>
       icon="book"
-      noun="spell"
-      total={listing.listed.length}
+      kind="spell"
+      listed={listing.listed}
+      Editor={SpellEditorDialog}
       initialId={entryId}
       entries={entries}
       search={{ label: 'Search spells', value: filter.text, onChange: (text) => setFilter({ ...filter, text }) }}
@@ -289,21 +404,14 @@ export function SpellLibrary({ entryId }: { entryId?: string }) {
       ]}
       reset={() => setFilter(NO_SPELL_FILTER)}
       describe={spellSubtitle}
-      facts={(spell) => [
-        ['Casting time', spell.castingTime],
-        ['Range', spell.range],
-        ['Components', spell.components],
-        ['Duration', spell.duration],
-        ['Classes', spell.classes.join(', ')],
-        ['Source', spell.source],
-      ]}
+      facts={spellFacts}
       filters={
         <>
           <FilterSelect
             label="Level"
             all="All levels"
             value={filter.level}
-            options={['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']}
+            options={SPELL_LEVELS.map(String)}
             format={formatLevel}
             onChange={(level) => setFilter({ ...filter, level })}
           />

@@ -10,6 +10,7 @@ import {
   defaultOnboarding,
   defaultPackSettings,
   defaultPlayerLinks,
+  defaultPlayerPrivacy,
   defaultRemoteSettings,
   defaultUpdateSettings,
   ENCOUNTER_SCHEMA_VERSION,
@@ -67,7 +68,10 @@ const MIGRATIONS: Record<SchemaName, (Migration | typeof LAYOUT)[]> = {
   ],
   'character-sheet': [],
   'player-sheet': [],
-  'player-pending': [],
+  'player-pending': [
+    // v2: players' own conditions and concentration wait in the same queue.
+    (doc) => doc,
+  ],
   map: [
     // v2: terrain heights moved from base64 into terrain.png.
     LAYOUT,
@@ -88,6 +92,15 @@ const MIGRATIONS: Record<SchemaName, (Migration | typeof LAYOUT)[]> = {
     (doc) => ({ ...doc, party: [] }),
     // v4: player features; off, so a table group sees no change.
     (doc) => ({ ...doc, playerFeatures: noPlayerFeatures() }),
+    // v5: players' own conditions and initiative; off like every switch.
+    (doc) => ({
+      ...doc,
+      playerFeatures: {
+        ...z.looseObject({ playerFeatures: fields }).parse(doc).playerFeatures,
+        selfEffects: 'off',
+        ownInitiative: false,
+      },
+    }),
   ],
   encounter: [
     // v2: explored fog per character; nobody knows who saw what before, so
@@ -112,6 +125,8 @@ const MIGRATIONS: Record<SchemaName, (Migration | typeof LAYOUT)[]> = {
     (doc) => ({ ...doc, turnStart: null }),
     // v8: chat with the players' own links.
     (doc) => ({ ...doc, chat: [] }),
+    // v9: players rolling their own initiative; nobody was asked before.
+    (doc) => ({ ...doc, initiativeAsked: [] }),
   ],
   settings: [
     // v2: the never-used lastCampaignId became lastEncounter.
@@ -155,6 +170,8 @@ const MIGRATIONS: Record<SchemaName, (Migration | typeof LAYOUT)[]> = {
     }),
     // v14: the DM's second device on the LAN; off until the DM turns it on.
     (doc) => ({ ...doc, dmRemote: defaultDmRemote() }),
+    // v15: what player screens show of enemies; real names, no health.
+    (doc) => ({ ...doc, playerPrivacy: defaultPlayerPrivacy() }),
   ],
 };
 

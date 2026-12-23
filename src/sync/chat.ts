@@ -25,14 +25,16 @@ export function chatVisibleTo(line: ChatLine, view: string): boolean {
   return view !== PARTY_VIEW && reaches;
 }
 
+/** A new line; `total` only for a roll line. */
 export function chatLine(
   from: string | null,
   name: string,
   to: string,
   kind: ChatLine['kind'],
   text: string,
+  total?: number,
 ): ChatLine {
-  return { id: newId(), at: nowIso(), from, name, to, kind, text };
+  return { id: newId(), at: nowIso(), from, name, to, kind, text, ...(total !== undefined && { total }) };
 }
 
 /** Adds `line`; the oldest lines drop off once the encounter keeps `CHAT_MAX_LINES`. */
@@ -54,6 +56,7 @@ export function playerChatLines(lines: readonly ChatLine[], view: string, featur
       by: line.name,
       kind: line.kind,
       text: line.text,
+      ...(line.total !== undefined && { total: line.total }),
       whisper: line.to !== CHAT_EVERYONE,
     }));
 }

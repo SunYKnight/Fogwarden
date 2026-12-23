@@ -9,9 +9,33 @@ const video = { area: 'data', path: 'videos/intro.mp4' } as const;
 afterEach(() => {
   vi.useRealTimers();
   usePlayerStore.setState({ interlude: null, encounter: null, details: null, waitingEdits: {}, viewCombatantId: null });
+  usePlayerStore.setState({ rollHistory: [], rollShown: null, chat: [], chatUnread: 0 });
+  usePlayerStore.setState({ initiativeSent: false, initiativeRolled: null });
 });
 
 describe('usePlayerStore', () => {
+  it('keeps only the answer marked as initiative as its result; a refusal ends the wait', () => {
+    const sent: unknown[] = [];
+    const { receive, sendInitiative } = usePlayerStore.getState();
+    receive({ type: 'rolled', text: 'Thorin rolls 1d20: 7', total: 7 });
+    expect(usePlayerStore.getState().initiativeRolled).toBeNull();
+
+    sendInitiative((payload) => sent.push(payload), 'thorin');
+    expect(sent).toEqual([{ type: 'initiative', combatantId: 'thorin' }]);
+    expect(usePlayerStore.getState().initiativeSent).toBe(true);
+    // The answer to a dice roll sent just before the ask arrives first.
+    receive({ type: 'rolled', text: 'Thorin rolls 1d20: 19', total: 19 });
+    expect(usePlayerStore.getState()).toMatchObject({ initiativeSent: true, initiativeRolled: null });
+    receive({ type: 'rolled', text: 'Thorin initiative: 14', total: 14, initiative: true });
+    expect(usePlayerStore.getState()).toMatchObject({ initiativeSent: false, initiativeRolled: { total: 14 } });
+    receive({ type: 'rolled', text: 'Thorin rolls 1d20: 3', total: 3 });
+    expect(usePlayerStore.getState().initiativeRolled?.total).toBe(14);
+
+    sendInitiative(() => undefined, 'thorin');
+    receive({ type: 'notice', text: 'Refused: the DM did not ask for your initiative' });
+    expect(usePlayerStore.getState().initiativeSent).toBe(false);
+  });
+
   it('keeps a running interlude when a resend repeats it and restarts it when the DM starts it again', () => {
     vi.useFakeTimers();
     const receive = (interlude: PlayerInterlude | null) =>
@@ -48,6 +72,7 @@ describe('usePlayerStore', () => {
       combatants: [],
       showTurnOrder: false,
       standees: true,
+      diagonalRule: '5-5-5',
       markers: [],
       openingStates: {},
       sheet: { ...sheet, id, details },
@@ -86,5 +111,27 @@ describe('usePlayerStore', () => {
     expect(Object.keys(store().waitingEdits)).toEqual(['tempHp:']);
     store().receive({ type: 'view', name: 'Elara', combatantId: 'elara' });
     expect(store().waitingEdits).toEqual({});
+  });
+
+  it("keeps rolls once, merges this view's shared roll and shows only rolls that arrive live", () => {
+    const store = usePlayerStore.getState;
+    const text = 'Thorin rolls 1d20: 14 (1d20 [14] = 14)';
+    const line = (id: string, said: string, total?: number) =>
+      ({ id, at: '', by: 'Thorin', kind: 'roll', text: said, whisper: false, ...(total && { total }) }) as const;
+    store().receive({ type: 'chatLines', lines: [line('a', 'Elara rolls 1d4: 2 (1d4 [2] = 2)', 2)], reset: true });
+    expect(store().rollShown).toBeNull();
+    store().receive({ type: 'chatLines', lines: [line('b', text, 14)], reset: false });
+    expect(store().rollShown).toMatchObject({ id: 'b', total: 14 });
+    store().receive({ type: 'rolled', text, total: 14 });
+    expect(store().rollShown?.id).toBe('b');
+    expect(store().rollHistory.map((r) => [r.id, r.via])).toEqual([
+      ['b', 'both'],
+      ['a', 'chat'],
+    ]);
+    store().receive({ type: 'chatLines', lines: [line('a', 'Elara rolls 1d4: 2 (1d4 [2] = 2)', 2)], reset: true });
+    expect(store().rollHistory).toHaveLength(2);
+    store().receive({ type: 'rolled', text, total: 14 });
+    expect(store().rollHistory).toHaveLength(3);
+    expect(store().rollShown).toMatchObject({ via: 'own', total: 14 });
   });
 });

@@ -370,7 +370,8 @@ function PackRow({ pack, index, busy, run, onDragStart, onDrop }: RowProps) {
           icon="trash"
           label="Remove"
           iconOnly
-          variant="danger"
+          variant="ghost"
+          className="row-delete"
           disabled={busy}
           onClick={() => run(() => remove(pack))}
         />

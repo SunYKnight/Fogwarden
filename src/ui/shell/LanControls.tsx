@@ -5,7 +5,8 @@ import { useAppStore } from '@/state/appStore';
 import { useLanStore, type LanInfo } from '@/state/lanStore';
 import { CheckboxField, SelectField } from '../components/fields';
 import { Button, confirmDialog, type ButtonVariant } from '../kit';
-import { PlayerLinks, QrCode } from './PlayerLinks';
+import { openHandOutLinks } from '../players/HandOutLinks';
+import { QrCode } from '../players/QrCode';
 
 /**
  * The DM link: a second device of the DM (a laptop at the table) opens it in a browser and gets the full DM app,
@@ -73,14 +74,13 @@ function DmLink({ host }: { host: string }) {
   );
 }
 
-/** Party and character links of the running LAN server, for the address the phones can reach, and the DM link. */
-export function LanLinks({ info }: { info: LanInfo }) {
+/** The DM link of the running LAN server, for the address the laptop can reach. */
+export function LanDmLink({ info }: { info: LanInfo }) {
   const [chosen, setChosen] = useState('');
   const host = info.hosts.includes(chosen) ? chosen : (info.hosts[0] ?? '');
   return (
     <>
       {info.hosts.length > 1 && <SelectField label="Address" value={host} options={info.hosts} onChange={setChosen} />}
-      <PlayerLinks linkOf={(token) => `${host}/player.html?token=${token}`} />
       <DmLink host={host} />
     </>
   );
@@ -128,9 +128,10 @@ export function LanControls() {
     <p className="muted small">The LAN server needs the desktop app.</p>
   ) : (
     <div className="col">
-      {info && <LanLinks info={info} />}
+      {info && <LanDmLink info={info} />}
       <div className="row">
-        <LanButton variant="primary" />
+        <LanButton variant={info ? 'default' : 'primary'} />
+        {info && <Button icon="qr" label="Hand out links" variant="primary" onClick={() => openHandOutLinks()} />}
       </div>
       <p className="muted small">
         Phones and tablets on the same network open a link or scan the code: the party link shows what all characters

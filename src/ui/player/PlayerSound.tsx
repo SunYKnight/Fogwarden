@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { ambientListeners, ambientVoices } from '@/core/atmosphere/ambient';
 import { AudioOutput } from '@/sound/audioOutput';
 import { useAppStore } from '@/state/appStore';
-import { Icon } from '../kit';
+import { Button, Icon, Popover } from '../kit';
 import { usePlayerStore } from './playerStore';
 
 // The player's own volume belongs to the device, not to the DM's data.
@@ -23,6 +23,7 @@ export const useSoundBlocked = create<{ blocked: boolean }>(() => ({ blocked: fa
 /**
  * Plays what the DM sends (music, effects, the ambience heard from this view's characters) at the DM's
  * master volume times this device's own; offers "Tap to enable sound" once when the browser blocks autoplay.
+ * The volume itself is `VolumeControl`.
  */
 export function PlayerSound() {
   const audio = usePlayerStore((s) => s.audio);
@@ -63,20 +64,42 @@ export function PlayerSound() {
   }, [output, map, encounter, viewer]);
 
   return (
-    <div className="player-sound">
-      {blocked && (
-        <button
-          type="button"
-          className="sound-unlock"
-          onClick={() => {
-            output?.unlock();
-            useSoundBlocked.setState({ blocked: false });
-          }}
-        >
-          <Icon name="volume" /> Tap to enable sound
-        </button>
+    blocked && (
+      <button
+        type="button"
+        className="sound-unlock"
+        onClick={() => {
+          output?.unlock();
+          useSoundBlocked.setState({ blocked: false });
+        }}
+      >
+        <Icon name="volume" /> Tap to enable sound
+      </button>
+    )
+  );
+}
+
+/**
+ * This device's own volume: a speaker button that opens a slider; `labelled` shows the word "Volume" beside
+ * the speaker where there is room for it.
+ */
+export function VolumeControl({ labelled = false }: { labelled?: boolean }) {
+  const volume = usePlayerVolume((s) => s.volume);
+  return (
+    <Popover
+      label="Your volume"
+      trigger={(open, toggle) => (
+        <Button
+          icon={volume === 0 ? 'volumeOff' : 'volume'}
+          label="Volume"
+          iconOnly={!labelled}
+          variant="ghost"
+          active={open}
+          onClick={toggle}
+        />
       )}
-      <label className="player-volume" title="Your volume">
+    >
+      <label className="player-volume">
         <Icon name={volume === 0 ? 'volumeOff' : 'volume'} />
         <input
           type="range"
@@ -91,7 +114,8 @@ export function PlayerSound() {
             usePlayerVolume.setState({ volume: next });
           }}
         />
+        <span className="player-volume-value">{Math.round(volume * 100)}%</span>
       </label>
-    </div>
+    </Popover>
   );
 }

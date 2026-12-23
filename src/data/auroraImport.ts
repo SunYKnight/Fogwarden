@@ -10,6 +10,7 @@ import {
   type AuroraIndex,
 } from '@/core/import/aurora';
 import { auroraCharacter, type AuroraCharacter } from '@/core/import/auroraCharacter';
+import { addAuroraBuiltins } from '@/core/import/auroraBuiltins';
 import type { Item } from '@/core/items';
 import type { AssetRef } from '@/core/model';
 import type { Spell } from '@/core/spells';
@@ -61,7 +62,8 @@ export interface AuroraPlan {
   items: Item[];
   magicItems: Item[];
   spells: Spell[];
-  characters: (AuroraCharacter & { file: string })[];
+  /** Each character with its file name and text, which the pack keeps for level-ups in the builder. */
+  characters: (AuroraCharacter & { file: string; text: string })[];
   /** Picture file names in the folder's `portraits/`. */
   portraits: string[];
   problems: AuroraProblem[];
@@ -107,6 +109,25 @@ async function xmlFiles(source: AuroraSource, dir: string): Promise<string[]> {
   return nested.flat().sort();
 }
 
+/** Indexes the element files below `dir` with Aurora's built-ins; unreadable files are listed as problems. */
+export async function readAuroraElements(
+  source: AuroraSource,
+  folder: string,
+  dir: string,
+): Promise<{ index: AuroraIndex; problems: AuroraProblem[] }> {
+  const problems: AuroraProblem[] = [];
+  const index: AuroraIndex = new Map();
+  for (const file of await xmlFiles(source, dir)) {
+    try {
+      indexAuroraElements(index, await source.readText(file));
+    } catch (error) {
+      problems.push({ file: file.slice(folder.length + 1), message: errorMessage(error) });
+    }
+  }
+  addAuroraBuiltins(index);
+  return { index, problems };
+}
+
 /** Reads and maps everything in `folder` without writing; unreadable files are listed as problems. */
 export async function planAuroraImport(source: AuroraSource, folder: string): Promise<AuroraPlan> {
   const top = await source.list(folder);
@@ -115,19 +136,14 @@ export async function planAuroraImport(source: AuroraSource, folder: string): Pr
   if (!has('custom') && !has('portraits') && characterFiles.length === 0) {
     throw new AuroraFolderError(folder);
   }
-  const problems: AuroraProblem[] = [];
-  const index: AuroraIndex = new Map();
-  for (const file of has('custom') ? await xmlFiles(source, `${folder}/custom`) : []) {
-    try {
-      indexAuroraElements(index, await source.readText(file));
-    } catch (error) {
-      problems.push({ file: file.slice(folder.length + 1), message: errorMessage(error) });
-    }
-  }
+  const { index, problems } = has('custom')
+    ? await readAuroraElements(source, folder, `${folder}/custom`)
+    : { index: new Map() as AuroraIndex, problems: [] };
   const characters: AuroraPlan['characters'] = [];
   for (const file of characterFiles) {
     try {
-      characters.push({ ...auroraCharacter(await source.readText(`${folder}/${file}`), file, index), file });
+      const text = await source.readText(`${folder}/${file}`);
+      characters.push({ ...auroraCharacter(text, file, index), file, text });
     } catch (error) {
       problems.push({ file, message: errorMessage(error) });
     }
@@ -196,7 +212,7 @@ export async function runAuroraImport(
     step();
   }
   const kept = new Set([...portraits.values()].map((r) => r.path.slice(portraitDir.length + 1)));
-  for (const { creature, sheet, portraitFile, portraitPng } of characters) {
+  for (const { creature, sheet, portraitFile, portraitPng, text } of characters) {
     let image = portraitFile ? (portraits.get(portraitFile.toLowerCase()) ?? null) : null;
     if (!image && portraitPng) {
       image = { area: 'data', path: `${portraitDir}/${creature.id}.png` };
@@ -205,6 +221,7 @@ export async function runAuroraImport(
     }
     await repository.save('creature', { ...creature, image }, AURORA_PACK.id);
     await repository.storeCharacterSheet(creature.id, sheet, AURORA_PACK.id);
+    await repository.storeCharacterBuild(creature.id, text, AURORA_PACK.id);
     step();
   }
   const ids = (docs: { id: string }[]) => new Set(docs.map((d) => d.id));

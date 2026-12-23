@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cardHeightRatio, coverWindow, tokenInitials } from './standee';
+import { cardHeightRatio, coverWindow, tokenInitials, tokenLabel } from './standee';
 
 describe('cardHeightRatio', () => {
   it('follows the picture between square and 2:3 upright', () => {
@@ -29,5 +29,15 @@ describe('tokenInitials', () => {
     expect(tokenInitials('Adult Red Dragon')).toBe('AR');
     expect(tokenInitials('ambush drake (HotD) 2')).toBe('AD2');
     expect(tokenInitials('   ')).toBe('?');
+    expect(tokenInitials('Thorin (dwarf fighter)')).toBe('T');
+  });
+});
+
+describe('tokenLabel', () => {
+  it('leaves notes in parentheses to the initiative strip', () => {
+    expect(tokenLabel('Thorin (dwarf fighter)')).toBe('Thorin');
+    expect(tokenLabel('ambush drake (HotD) 2')).toBe('ambush drake 2');
+    expect(tokenLabel('Goblin 3')).toBe('Goblin 3');
+    expect(tokenLabel('(unknown)')).toBe('(unknown)');
   });
 });

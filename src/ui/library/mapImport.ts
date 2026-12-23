@@ -1,7 +1,16 @@
 import { damTerrainField, type DamProject } from '@/core/import/damProject';
 import { withDamStructures } from '@/core/import/damStructures';
 import type { ImportedContent, StructureSources } from '@/core/import/importedMap';
-import { createMap, type BattleMap, type Grid, type MapImage, type Prop, type Vec2 } from '@/core/model';
+import {
+  createMap,
+  type BattleMap,
+  type Grid,
+  type MapImage,
+  type Prop,
+  type SideMaterial,
+  type Vec2,
+} from '@/core/model';
+import { IMPORTED_WALL_MATERIAL, withWallLook } from '@/core/sideLooks';
 import {
   fitSquaresToImage,
   reducedImageSize,
@@ -87,6 +96,8 @@ export interface ImportedMapOptions {
   sources?: StructureSources;
   /** Dungeon Alchemist project: ground heights become the terrain, its buildings walls and rooms. */
   project?: DamProject | null;
+  /** What the imported walls' sides show in 3D; `projected` keeps the battlemap on them. Default: stone. */
+  wallMaterial?: SideMaterial;
   /** Stores the battlemap picture in the new map's asset folder; the size is the stored picture's. */
   writeImage: (mapId: string) => Promise<MapImage>;
   /** Props placed on the new map; their models go to its asset folder. */
@@ -104,7 +115,10 @@ export async function saveImportedMap(repository: Repository, options: ImportedM
   const map = { ...createMap({ name, image: null, ...squares, pxPerSquare: calibration.pxPerSquare }), id };
   // Terrain and buildings first: a misfit project must fail before files are written.
   const heights = project ? damTerrainField(project, map.grid, map.terrain.samplesPerSquare).encode() : null;
-  const structures = content && sources && project ? withDamStructures(content, sources, project, map.grid) : content;
+  const built = content && sources && project ? withDamStructures(content, sources, project, map.grid) : content;
+  // Exports know where walls stand, not what they are made of.
+  const material = options.wallMaterial ?? IMPORTED_WALL_MATERIAL;
+  const structures = built && withWallLook(built, { material, texture: null });
   const stored = await options.writeImage(map.id);
   const scale = Math.max(stored.widthPx, stored.heightPx) / Math.max(image.widthPx, image.heightPx);
   const grid = { ...map.grid, ...scaleCalibration(calibration, scale) };

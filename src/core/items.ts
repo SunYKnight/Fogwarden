@@ -68,7 +68,7 @@ export function formatItemFile(item: Item): string {
 }
 
 /** One line under the name: type, rarity and attunement as in the books. */
-export function itemSubtitle(item: Item): string {
+export function itemSubtitle(item: Pick<Item, 'type' | 'rarity' | 'attunement'>): string {
   const attunement =
     item.attunement === ''
       ? ''

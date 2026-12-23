@@ -7,7 +7,7 @@ import type { BattleMap } from '@/core/model';
 import type { HeightField } from '@/core/terrain/heightfield';
 import { writeFileBytes } from '@/data/tauriStorage';
 import { exportMapGlb, type MapGlbSources } from '@/render/export/mapGlb';
-import { renderMapPicture, sideTextureImage } from '@/render/export/mapPicture';
+import { renderMapPicture, sideImages } from '@/render/export/mapPicture';
 import { loadVideoTexture } from '@/render/loadVideoTexture';
 import { loadGltf } from '@/render/props/useModel';
 import { useAppStore } from '@/state/appStore';
@@ -99,7 +99,7 @@ async function exportBytes(
       const picture = await renderMapPicture(map, battlemap, { grid: map.grid.show, mimeType: 'image/jpeg' });
       const sources: MapGlbSources = {
         battlemap: picture,
-        sideImage: sideTextureImage,
+        sideImages: (look) => sideImages(look, repository.storage),
         // Exports keep the stored model textures whatever the graphics settings.
         model: async (asset) => clone((await loadGltf(repository.storage, asset, null)).scene),
       };

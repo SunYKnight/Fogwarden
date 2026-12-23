@@ -1,6 +1,7 @@
 import { z } from 'zod';
+import { sideMaterialSchema } from './map';
 
-export const SETTINGS_SCHEMA_VERSION = 14;
+export const SETTINGS_SCHEMA_VERSION = 15;
 
 /** View of all player characters together; any other view is one player character's combatant id. */
 export const PARTY_VIEW = 'party';
@@ -18,6 +19,8 @@ export const onboardingSchema = z.object({
     // Absent in settings written before this step existed.
     srdData: z.boolean().default(false),
   }),
+  /** The sample encounter's guided first session was finished or dismissed; absent in older settings. */
+  guideDone: z.boolean().default(false),
 });
 export type Onboarding = z.infer<typeof onboardingSchema>;
 export type OnboardingStep = keyof Onboarding['done'];
@@ -26,6 +29,7 @@ export function defaultOnboarding(): Onboarding {
   return {
     dismissed: false,
     done: { dataFolder: false, mapFromImage: false, sampleEncounter: false, srdData: false },
+    guideDone: false,
   };
 }
 
@@ -169,6 +173,18 @@ export function defaultGraphicsSettings(): GraphicsSettings {
   };
 }
 
+export const playerPrivacySchema = z.object({
+  /** What players read as an enemy's name: its real name, "Enemy 1, Enemy 2 …" or nothing. */
+  enemyNames: z.enum(['real', 'numbered', 'none']),
+  /** Players see an enemy's rough health as the colour of its name tag. */
+  enemyHealth: z.boolean(),
+});
+export type PlayerPrivacy = z.infer<typeof playerPrivacySchema>;
+
+export function defaultPlayerPrivacy(): PlayerPrivacy {
+  return { enemyNames: 'real', enemyHealth: false };
+}
+
 export const settingsSchema = z.object({
   schema: z.literal('settings'),
   version: z.number().int().positive(),
@@ -201,6 +217,13 @@ export const settingsSchema = z.object({
   updates: updateSettingsSchema,
   /** Render cost of the 3D views on this computer (Settings > Graphics). */
   graphics: graphicsSettingsSchema,
+  /** What player screens show of enemies (Play > Table > Players). */
+  playerPrivacy: playerPrivacySchema,
+  /**
+   * Material the walls of imported maps wear (new map wizard, Map settings > Wall look). Absent until the
+   * DM chooses one: stone.
+   */
+  importedWalls: sideMaterialSchema.optional(),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 
@@ -221,5 +244,6 @@ export function defaultSettings(): Settings {
     audio: defaultAudioSettings(),
     updates: defaultUpdateSettings(),
     graphics: defaultGraphicsSettings(),
+    playerPrivacy: defaultPlayerPrivacy(),
   };
 }

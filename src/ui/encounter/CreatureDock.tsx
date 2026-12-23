@@ -1,66 +1,82 @@
-import { useState } from 'react';
-import { CONDITIONS, type Combatant, type CreatureAction, type Encounter } from '@/core/model';
+import { useMemo, useState } from 'react';
+import type { Combatant, CreatureAction, Encounter } from '@/core/model';
+import { standingIn } from '@/core/rules/areaEffects';
+import { difficultSquares, NO_SQUARES, type MoveCost } from '@/core/rules/movement';
 import { SIDE_COLORS } from '@/render/tokens/tokenMaterials';
 import { useAppStore } from '@/state/appStore';
-import { currentCombatant, movedThisTurnFt, type AttackResult } from '@/state/encounterActions';
+import { areasOf } from '@/state/areaLifetime';
+import { currentCombatant, movedThisTurn } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
-import { Button, Popover, Tabs, type TabSpec } from '../kit';
-import { attackOutcome, type AttackOutcome } from './attacks';
-import { changeHp, rollAction, toggleCondition } from './combatantCommands';
+import { Button, conditionRule, Icon, Tabs, Term, type TabSpec } from '../kit';
+import { STANDING_RULES } from './AreaBadges';
+import { changeHp, changeHpOfAll, clickCombatant } from './combatantCommands';
 import { useCreature, useHeldPackOf } from './creatureLookup';
 import { ActionsTab, EffectsTab, NotesTab, StatsTab, TokenTab } from './DockTabs';
-import { useEncounterUi, type DockTab, type HpChange } from './encounterUiStore';
+import { activeGroup, startTargeting, useEncounterUi, type DockTab, type HpChange } from './encounterUiStore';
 import { HpBar } from './HpBar';
 import { UnplacedChip } from './UnplacedChip';
 
-/** Last attack roll, waiting for the DM to select its target. */
-interface PendingAttack {
-  attackerId: string;
-  result: AttackResult;
+/** Whole positive number typed into an amount field, else null. */
+function amountOf(text: string): number | null {
+  const value = Math.round(Number(text));
+  return text.trim() !== '' && Number.isFinite(value) && value > 0 ? value : null;
 }
 
-const OUTCOME_TEXT: Record<AttackOutcome, string> = {
-  critical: 'critical hit',
-  hit: 'hit',
-  miss: 'miss',
-  fumble: 'natural 1, miss',
-};
-
-/** Active conditions as chips (click removes); the picker holds all of them. */
-function ConditionPicker({ c }: { c: Combatant }) {
+/** Active conditions with their rules on hover; adding and removing them lives in the Effects tab. */
+function ConditionChips({ c }: { c: Combatant }) {
   return (
     <div className="chips">
       {c.conditions.map((cond) => (
-        <button
-          key={cond}
-          type="button"
-          className="chip active"
-          title={`Remove ${cond}`}
-          onClick={() => toggleCondition(c.id, cond)}
-        >
+        <span key={cond} className="chip active" title={conditionRule(cond)}>
           {cond}
-        </button>
+          {cond === 'exhaustion' && ` ${c.exhaustionLevel ?? 1}`}
+        </span>
       ))}
-      <Popover
-        label="Conditions"
-        trigger={(open, toggle) => <Button icon="plus" label="Condition" active={open} onClick={toggle} />}
-      >
-        <div className="chips condition-popover">
-          {CONDITIONS.map((cond) => (
-            <button
-              key={cond}
-              type="button"
-              aria-pressed={c.conditions.includes(cond)}
-              className={c.conditions.includes(cond) ? 'chip active' : 'chip'}
-              onClick={() => toggleCondition(c.id, cond)}
-            >
-              {cond}
-            </button>
-          ))}
-        </div>
-      </Popover>
+      <Button
+        icon="plus"
+        label="Condition"
+        title="Add or remove conditions and timed effects in the Effects tab"
+        onClick={() => useEncounterUi.setState({ dockTab: 'effects', dockCollapsed: false })}
+      />
     </div>
   );
+}
+
+/**
+ * Rules of the ground the creature stands on (placed areas and map regions), each explained on hover. Shown
+ * only while there is something to say, so the dock keeps its height elsewhere.
+ */
+function StandingChips({ c, encounter }: { c: Combatant; encounter: Encounter }) {
+  const map = useEncounterStore((s) => s.map);
+  const { markers } = encounter;
+  const standing = useMemo(
+    () => (map ? standingIn({ position: c.position, size: c.size }, map, markers) : []),
+    [map, markers, c.position, c.size],
+  );
+  const unseen = standing.some((s) => s.kind === 'obscured' || s.kind === 'magical-darkness');
+  return standing.length > 0 ? (
+    <div className="standing">
+      <div className="chips">
+        {standing.map((s) => {
+          const rule = STANDING_RULES[s.kind];
+          const where = `${s.source}${s.note.trim() === '' ? '' : `: ${s.note}`}`;
+          return (
+            <span key={s.kind} className="chip standing-chip" title={where}>
+              <Icon name={rule.icon} size={12} />
+              {rule.term ? <Term k={rule.term}>{rule.text}</Term> : rule.text}
+              <span className="muted"> · {s.source}</span>
+            </span>
+          );
+        })}
+      </div>
+      {unseen && (
+        <p className="muted small">
+          <Term k="heavilyObscured">Heavily obscured</Term>: attacks at disadvantage, straight when neither side sees
+          the other.
+        </p>
+      )}
+    </div>
+  ) : null;
 }
 
 function DockName({ c }: { c: Combatant }) {
@@ -81,34 +97,92 @@ function HpReadout({ c }: { c: Combatant }) {
   );
 }
 
-interface AmountProps {
-  amount: string;
-  setAmount: (amount: string) => void;
+/**
+ * The attack `c` rolled against its picked target: the sentence, a reach or range warning, the target to
+ * inspect and its damage ready to apply (the DM may change the amount, e.g. for a resistance).
+ */
+function AttackOutcome({ c, encounter }: { c: Combatant; encounter: Encounter }) {
+  const result = useEncounterUi((s) => (s.attackResult?.attackerId === c.id ? s.attackResult : null));
+  const [amount, setAmount] = useState('');
+  const [amountFor, setAmountFor] = useState<typeof result>(null);
+  // Prefilled once per roll, so an edited amount stays while it waits.
+  if (result !== amountFor) {
+    setAmountFor(result);
+    setAmount(result && result.damage > 0 ? String(result.damage) : '');
+  }
+  const target = result && encounter.combatants.find((t) => t.id === result.targetId);
+  const value = amountOf(amount);
+  const dismiss = () => useEncounterUi.setState({ attackResult: null });
+  return (
+    result &&
+    target && (
+      <div className="attack-outcome" role="status">
+        <p className={result.damage > 0 ? 'attack-sentence hit' : 'attack-sentence'} title={result.detail}>
+          {result.sentence}
+        </p>
+        {result.warning && <p className="attack-warning small">{result.warning}</p>}
+        <div className="row wrap">
+          <button
+            type="button"
+            className="chip"
+            title={`Show ${target.name} · AC ${target.armorClass}`}
+            onClick={() => clickCombatant(target.id, false)}
+          >
+            {target.name} · HP {target.hp.current}/{target.hp.max}
+          </button>
+          <div className="spacer" />
+          <Button icon="close" label="Dismiss" iconOnly variant="ghost" onClick={dismiss} />
+        </div>
+        {result.damage > 0 && (
+          <div className="row">
+            <input
+              type="number"
+              min={1}
+              aria-label={`Damage to ${target.name}`}
+              value={amount}
+              className="grow"
+              onChange={(e) => setAmount(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && value !== null) {
+                  changeHp(target.id, 'damage', value);
+                  dismiss();
+                }
+              }}
+            />
+            <Button
+              icon="swords"
+              label={`Apply ${value ?? ''} damage`}
+              variant="danger"
+              disabled={value === null}
+              onClick={() => {
+                if (value !== null) changeHp(target.id, 'damage', value);
+                dismiss();
+              }}
+            />
+          </div>
+        )}
+      </div>
+    )
+  );
 }
 
-interface SummaryProps extends AmountProps {
+interface SummaryProps {
   c: Combatant;
-  /** Grid distance moved since its turn began; null when it isn't its turn. */
-  moved: number | null;
+  encounter: Encounter;
+  /** Movement spent since its turn began; null when it isn't its turn. */
+  moved: MoveCost | null;
   walk: number | undefined;
-  /** Where a rolled attack stands: waiting for its target, or hit or miss against this one. */
-  attackHint: string | null;
-  /** The attacker itself, while its rolled damage waits for the target. */
-  damageBlocked: boolean;
-  onDamage: () => void;
 }
 
-/** Always visible part of the dock: who it is, hit points, quick damage and healing, conditions. */
-function CreatureSummary(props: SummaryProps) {
-  const { c, moved, walk, amount, setAmount, attackHint, damageBlocked, onDamage } = props;
-  const value = Math.round(Number(amount));
-  const valid = amount.trim() !== '' && Number.isFinite(value) && value > 0;
+/** Always visible part of the dock: who it is, hit points, the last attack's outcome, quick HP, conditions. */
+function CreatureSummary({ c, encounter, moved, walk }: SummaryProps) {
+  const [amount, setAmount] = useState('');
+  const value = amountOf(amount);
 
   const apply = (change: HpChange) => {
-    if (valid && !(change === 'damage' && damageBlocked)) {
+    if (value !== null) {
       changeHp(c.id, change, value);
       setAmount('');
-      if (change === 'damage') onDamage();
     }
   };
 
@@ -125,18 +199,23 @@ function CreatureSummary(props: SummaryProps) {
         </strong>
         <div className="spacer" />
         {moved !== null && (
-          <span className="muted small" title="Grid distance from where this turn began">
-            Moved {moved}
+          <span
+            className="muted small"
+            title="Movement from where this turn began, straight to where it stands; difficult terrain counts double"
+          >
+            Moved {moved.feet}
             {walk !== undefined ? ` / ${walk}` : ''} ft
+            {moved.difficult && (
+              <>
+                {' · '}
+                <Term k="difficultTerrain">difficult terrain</Term>
+              </>
+            )}
           </span>
         )}
       </div>
       <HpBar hp={c.hp} />
-      {attackHint && (
-        <p className="muted small" role="status">
-          {attackHint}
-        </p>
-      )}
+      <AttackOutcome c={c} encounter={encounter} />
       <div className="row">
         <input
           type="number"
@@ -155,49 +234,54 @@ function CreatureSummary(props: SummaryProps) {
           label="Damage"
           iconOnly
           variant="danger"
-          disabled={!valid || damageBlocked}
+          disabled={value === null}
           onClick={() => apply('damage')}
         />
-        <Button icon="plus" label="Heal" iconOnly disabled={!valid} onClick={() => apply('heal')} />
-        <Button label="Temp" disabled={!valid} onClick={() => apply('temp')} />
+        <Button icon="plus" label="Heal" iconOnly disabled={value === null} onClick={() => apply('heal')} />
+        <Button label="Temp" disabled={value === null} onClick={() => apply('temp')} />
       </div>
-      <ConditionPicker c={c} />
+      <ConditionChips c={c} />
+      <StandingChips c={c} encounter={encounter} />
     </div>
   );
 }
 
-interface CreatureViewProps extends AmountProps {
-  c: Combatant;
-  hasMap: boolean;
-  isCurrent: boolean;
-  result: string | null;
-  onRolled: (result: AttackResult) => void;
-  attackHint: string | null;
-  damageBlocked: boolean;
-  onDamage: () => void;
+/**
+ * What the attack result line says: the target to pick while targeting, else the dice of the creature's last
+ * attack. Attacking out of turn (a reaction) is allowed and said.
+ */
+function useAttackLine(c: Combatant, isCurrent: boolean, started: boolean): string | null {
+  const targeting = useEncounterUi((s) => (s.targeting?.attackerId === c.id ? s.targeting : null));
+  const detail = useEncounterUi((s) => (s.attackResult?.attackerId === c.id ? s.attackResult.detail : null));
+  const outOfTurn = started && !isCurrent ? ' (out of turn)' : '';
+  return targeting ? `Pick the target for ${targeting.attack.name}${outOfTurn} · Esc cancels` : detail;
 }
 
-function CreatureView(props: CreatureViewProps) {
-  const { c, hasMap, isCurrent, amount, setAmount, result, onRolled, attackHint, damageBlocked, onDamage } = props;
-  const reportError = useAppStore((s) => s.reportError);
+interface CreatureViewProps {
+  c: Combatant;
+  encounter: Encounter;
+  hasMap: boolean;
+  isCurrent: boolean;
+}
+
+function CreatureView({ c, encounter, hasMap, isCurrent }: CreatureViewProps) {
   const rule = useAppStore((s) => s.settings?.diagonalRule ?? '5-5-5');
-  const rollMode = useEncounterUi((s) => s.rollMode);
   const tab = useEncounterUi((s) => s.dockTab);
-  const encounter = useEncounterStore((s) => s.encounter);
-  const grid = useEncounterStore((s) => s.map?.grid);
+  const map = useEncounterStore((s) => s.map);
   const creature = useCreature(c.creature);
   const heldPack = useHeldPackOf(c.creature);
-  const moved = isCurrent && encounter && grid ? movedThisTurnFt(encounter, grid, rule) : null;
-
-  // Library dice formulas may not parse; the damage waits for the target.
-  const attack = (action: CreatureAction) => {
-    try {
-      const rolled = rollAction(c, action, rollMode);
-      if (rolled) onRolled(rolled);
-    } catch (error) {
-      reportError(error);
-    }
-  };
+  const { markers } = encounter;
+  const difficult = useMemo(() => (map ? difficultSquares(map, markers) : NO_SQUARES), [map, markers]);
+  const moved = isCurrent && map ? movedThisTurn(encounter, map.grid, rule, difficult) : null;
+  const result = useAttackLine(c, isCurrent, encounter.round > 0);
+  // The roll waits for the target, so its armor class and distance count.
+  const attack = (action: CreatureAction) => startTargeting(c.id, action);
+  // A timed effect imposing a condition counts once, with its condition; the
+  // areas it cast are listed there too.
+  const active =
+    c.conditions.length +
+    c.effects.filter((e) => e.condition === null || !c.conditions.includes(e.condition)).length +
+    areasOf(encounter, c.id).length;
 
   const tabs: TabSpec<DockTab>[] = [
     { id: 'actions', label: 'Actions', icon: 'swords' },
@@ -205,7 +289,7 @@ function CreatureView(props: CreatureViewProps) {
       id: 'effects',
       label: 'Effects',
       icon: 'clock',
-      badge: c.effects.length > 0 ? String(c.effects.length) : undefined,
+      badge: active > 0 ? String(active) : undefined,
     },
     { id: 'token', label: 'Token', icon: 'user' },
     { id: 'stats', label: 'Stats', icon: 'book' },
@@ -214,16 +298,7 @@ function CreatureView(props: CreatureViewProps) {
 
   return (
     <>
-      <CreatureSummary
-        c={c}
-        moved={moved}
-        walk={creature?.speeds.walk}
-        amount={amount}
-        setAmount={setAmount}
-        attackHint={attackHint}
-        damageBlocked={damageBlocked}
-        onDamage={onDamage}
-      />
+      <CreatureSummary c={c} encounter={encounter} moved={moved} walk={creature?.speeds.walk} />
       <div className="dock-main">
         <Tabs tabs={tabs} value={tab} onChange={(id) => useEncounterUi.setState({ dockTab: id })} label="Creature" />
         <div className="dock-body" role="tabpanel">
@@ -240,118 +315,136 @@ function CreatureView(props: CreatureViewProps) {
   );
 }
 
-/** Nothing to show: set-up hints before the fight (rolling and starting live in the initiative list). */
-function EmptyDock({ encounter, hasMap }: { encounter: Encounter; hasMap: boolean }) {
-  const empty = encounter.combatants.length === 0;
+/** Several creatures picked with Shift+click: the same damage or healing for all, halved on a saved area. */
+function GroupBar({ members }: { members: Combatant[] }) {
+  const [amount, setAmount] = useState('');
+  const [half, setHalf] = useState(false);
+  const typed = amountOf(amount);
+  const value = typed === null ? null : half ? Math.floor(typed / 2) : typed;
+  const ids = members.map((m) => m.id);
+  const apply = (change: HpChange) => {
+    if (value !== null && value > 0) {
+      changeHpOfAll(ids, change, value);
+      setAmount('');
+    }
+  };
+  return (
+    <div className="dock-group">
+      <div className="row wrap">
+        <strong>{members.length} selected</strong>
+        {members.map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            className="chip"
+            title={`Take ${m.name} out of the group`}
+            onClick={() => clickCombatant(m.id, true)}
+          >
+            {m.name} · {m.hp.current}/{m.hp.max}
+          </button>
+        ))}
+        <Button label="Clear" variant="ghost" onClick={() => useEncounterUi.setState({ groupIds: [] })} />
+      </div>
+      <div className="row">
+        <input
+          type="number"
+          min={1}
+          placeholder="Amount"
+          aria-label="Hit points for the group"
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') apply('damage');
+          }}
+        />
+        <label className="row" title="Each creature that made its save takes half, rounded down">
+          <input type="checkbox" checked={half} onChange={(e) => setHalf(e.target.checked)} />
+          Half (saved)
+        </label>
+        <Button
+          icon="minus"
+          label={`Damage all${value !== null && half ? ` (${value})` : ''}`}
+          variant="danger"
+          disabled={value === null || value === 0}
+          onClick={() => apply('damage')}
+        />
+        <Button icon="plus" label="Heal all" disabled={value === null || value === 0} onClick={() => apply('heal')} />
+      </div>
+      <p className="muted small">Shift+click tokens or initiative rows to add or remove them.</p>
+    </div>
+  );
+}
+
+/** Digits typed on the map (see `useQuickHp`): what they will do and to whom. */
+function QuickAmount({ names }: { names: string }) {
+  const amount = useEncounterUi((s) => s.quickAmount);
+  return (
+    amount !== '' && (
+      <div className="quick-hp" role="status">
+        <strong>{amount}</strong> {names}: Enter or − damages, + heals · Esc
+      </div>
+    )
+  );
+}
+
+/** One line before anything is selected, so the map keeps the height: set-up hints and the unplaced tray. */
+function IdleDock({ encounter, hasMap }: { encounter: Encounter; hasMap: boolean }) {
   let hint = 'Select a creature on the map or in the initiative list to see it here.';
-  if (empty) {
+  if (encounter.combatants.length === 0) {
     hint = 'Add creatures and player characters to start.';
   } else if (encounter.round === 0) {
     const start = 'roll initiative and start combat in the initiative list.';
     hint = hasMap ? `Place the tokens, then ${start}` : `To begin, ${start}`;
   }
   return (
-    <div className="dock-empty">
-      <p className="muted">{hint}</p>
-      {encounter.round === 0 && hasMap && (
-        <div className="row wrap">
-          <UnplacedChip />
-        </div>
-      )}
-    </div>
-  );
-}
-
-interface ContentProps {
-  encounter: Encounter;
-  hasMap: boolean;
-  shown: Combatant | null;
-  current: Combatant | null;
-  collapsed: boolean;
-}
-
-/** Holds the amount and the last attack across selections, so a rolled damage can go to the target. */
-function DockContent({ encounter, hasMap, shown, current, collapsed }: ContentProps) {
-  const [amount, setAmount] = useState('');
-  const [result, setResult] = useState<string | null>(null);
-  const [pending, setPending] = useState<PendingAttack | null>(null);
-  const [prefilledFor, setPrefilledFor] = useState<string | null>(null);
-  const target = pending && shown && shown.id !== pending.attackerId ? shown : null;
-  const outcome = pending && target ? attackOutcome(pending.result, target.armorClass) : null;
-  const hits = outcome === 'hit' || outcome === 'critical';
-  const damage = pending?.result.damage.reduce((sum, d) => sum + d.total, 0) ?? 0;
-  // Prefilled once per target, so the DM can still change the amount. Coming
-  // back from a target to the attacker means the attack is dealt with.
-  if ((target?.id ?? null) !== prefilledFor) {
-    setPrefilledFor(target?.id ?? null);
-    setAmount(hits ? String(damage) : '');
-    if (target === null) setPending(null);
-  }
-  const attacker = pending && encounter.combatants.find((c) => c.id === pending.attackerId);
-  let attackHint: string | null = null;
-  if (pending && target && outcome) {
-    const vs = `${attacker?.name ?? 'Attack'} vs AC ${target.armorClass}: ${OUTCOME_TEXT[outcome]}`;
-    attackHint = hits && damage > 0 ? `${vs}, ${damage} damage ready` : vs;
-  } else if (pending) {
-    attackHint =
-      damage > 0
-        ? `Select the target on the map or in the initiative list to apply ${damage} damage.`
-        : 'Select the target on the map or in the initiative list to see hit or miss.';
-  }
-  const view = shown && (
-    <CreatureView
-      c={shown}
-      hasMap={hasMap}
-      isCurrent={shown.id === current?.id}
-      amount={amount}
-      setAmount={setAmount}
-      result={result}
-      onRolled={(rolled) => {
-        setResult(rolled.text);
-        setPending({ attackerId: shown.id, result: rolled });
-        setAmount('');
-      }}
-      attackHint={attackHint}
-      damageBlocked={pending !== null && target === null}
-      onDamage={() => setPending(null)}
-    />
-  );
-  return collapsed ? (
-    <div className="dock-bar">
-      {shown ? (
-        <>
-          <DockName c={shown} />
-          <HpReadout c={shown} />
-          <span className="muted">AC {shown.armorClass}</span>
-        </>
-      ) : (
-        <span className="muted">No creature selected</span>
-      )}
-    </div>
-  ) : (
-    (view ?? <EmptyDock encounter={encounter} hasMap={hasMap} />)
+    <section className="creature-dock idle" aria-label="Creature" data-guide="creature-dock">
+      <div className="dock-bar">
+        <span className="muted">{hint}</span>
+        {encounter.round === 0 && hasMap && <UnplacedChip />}
+      </div>
+    </section>
   );
 }
 
 /**
  * Bottom of Play under the map: the selected creature, else the one whose turn it is, with hit points and
- * conditions on the left and its actions, effects, token, stats and notes as tabs.
+ * conditions on the left and its actions, effects, token, stats and notes as tabs; a Shift+click group gets
+ * the group bar instead. Nothing to show: one line of hints.
  */
 export function CreatureDock({ encounter, hasMap }: { encounter: Encounter; hasMap: boolean }) {
   const selectedId = useEncounterStore((s) => s.selectedCombatantId);
   const collapsed = useEncounterUi((s) => s.dockCollapsed);
+  const groupIds = useEncounterUi((s) => s.groupIds);
   const current = currentCombatant(encounter);
   const shown = encounter.combatants.find((c) => c.id === selectedId) ?? current;
-  return (
-    <section className={collapsed ? 'creature-dock collapsed' : 'creature-dock'} aria-label="Creature">
-      <DockContent
-        key={current?.id ?? 'setup'}
-        encounter={encounter}
-        hasMap={hasMap}
-        shown={shown}
-        current={current}
-        collapsed={collapsed}
-      />
+  const group = activeGroup(groupIds, selectedId);
+  const members = encounter.combatants.filter((c) => group.includes(c.id));
+  const selected = encounter.combatants.find((c) => c.id === selectedId);
+  const quickNames = members.length > 1 ? `${members.length} selected` : (selected?.name ?? '');
+  // Keyed: an amount typed for one creature never carries over to the next.
+  let body = shown && (
+    <CreatureView key={shown.id} c={shown} encounter={encounter} hasMap={hasMap} isCurrent={shown.id === current?.id} />
+  );
+  if (collapsed) {
+    body = (
+      <div className="dock-bar">
+        {shown && <DockName c={shown} />}
+        {shown && <HpReadout c={shown} />}
+        {shown && <span className="muted">AC {shown.armorClass}</span>}
+        {members.length > 1 && <span className="muted">{members.length} selected</span>}
+      </div>
+    );
+  } else if (members.length > 1) {
+    body = <GroupBar members={members} />;
+  }
+  return shown ? (
+    <section
+      className={collapsed ? 'creature-dock collapsed' : 'creature-dock'}
+      aria-label="Creature"
+      data-guide="creature-dock"
+    >
+      {body}
+      <QuickAmount names={quickNames} />
       <Button
         className="dock-collapse"
         icon={collapsed ? 'chevronUp' : 'chevronDown'}
@@ -361,5 +454,7 @@ export function CreatureDock({ encounter, hasMap }: { encounter: Encounter; hasM
         onClick={() => useEncounterUi.setState({ dockCollapsed: !collapsed })}
       />
     </section>
+  ) : (
+    <IdleDock encounter={encounter} hasMap={hasMap} />
   );
 }

@@ -1,15 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AssetRef } from '@/core/model';
+import { SIDE_COLORS } from '@/render/tokens/tokenMaterials';
 import { useAppStore } from '@/state/appStore';
 import type { PlayerEncounter, PlayerHandout } from '@/sync/protocol';
 import { AssetImage } from '../components/AssetImage';
 import { Icon } from '../kit';
 import { usePlayerStore } from './playerStore';
+import { nextUpId } from './turnOrder';
 
 // Two short pulses: noticeable in a pocket, not alarming.
 const TURN_VIBRATION_MS = [200, 100, 200];
 
-/** Banner while it is this view's character's turn; phones vibrate when the turn starts. */
+/**
+ * Banner while it is this view's character's turn: "Your turn" stays whole, the name below it shortens with an
+ * ellipsis on narrow phones. Phones vibrate when the turn starts.
+ */
 export function TurnBanner({ encounter }: { encounter: PlayerEncounter }) {
   const sheet = encounter.sheet;
   const mine = sheet !== undefined && encounter.activeCombatantId === sheet.id;
@@ -19,10 +24,57 @@ export function TurnBanner({ encounter }: { encounter: PlayerEncounter }) {
   }, [turn]);
   return (
     mine && (
-      <div className="turn-banner" role="alert">
-        <Icon name="play" /> Your turn, {sheet.name}
+      <div className="turn-banner" role="alert" aria-label={`Your turn, ${sheet.name}`}>
+        <Icon name="play" />
+        <span className="turn-banner-text">
+          <span className="turn-banner-title">Your turn</span>
+          <span className="turn-banner-name">{sheet.name}</span>
+        </span>
       </div>
     )
+  );
+}
+
+/**
+ * The turn order the DM shares, across the top of the map with the current turn highlighted: big names on
+ * the shared party screen, a compact strip on a character's own screen, which also says when that character
+ * is up next.
+ */
+export function TurnOrderStrip({ encounter }: { encounter: PlayerEncounter }) {
+  const active = useRef<HTMLLIElement>(null);
+  const own = encounter.sheet?.id ?? null;
+  const next = nextUpId(encounter);
+  const upNext = own !== null && next === own;
+  // A long order scrolls sideways; the current turn stays in sight.
+  useEffect(() => {
+    active.current?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }, [encounter.activeCombatantId]);
+  return (
+    <div className={own ? 'turn-order compact' : 'turn-order'}>
+      <ol className="initiative-ribbon" aria-label={`Turn order, round ${encounter.round}`}>
+        <li className="ribbon-round">Round {encounter.round}</li>
+        {encounter.combatants.map((c) => {
+          const current = c.id === encounter.activeCombatantId;
+          const classes = ['ribbon-entry', current && 'active', c.id === next && 'next', c.id === own && 'own'];
+          return (
+            <li
+              key={c.id}
+              ref={current ? active : undefined}
+              className={classes.filter(Boolean).join(' ')}
+              aria-current={current ? 'step' : undefined}
+            >
+              <span className="side-dot" style={{ background: SIDE_COLORS[c.side] }} />
+              <span className="ribbon-name">{c.name === '' ? 'Unknown' : c.name}</span>
+            </li>
+          );
+        })}
+      </ol>
+      {upNext && (
+        <div className="next-up" role="status">
+          <Icon name="next" /> You're up next
+        </div>
+      )}
+    </div>
   );
 }
 

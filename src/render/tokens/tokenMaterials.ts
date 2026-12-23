@@ -29,6 +29,8 @@ export const SIDE_COLORS: Record<Side, string> = {
 
 const CURRENT_COLOR = '#ffc940';
 const SELECTED_COLOR = '#ffffff';
+/** Ring and badge of the token that is the viewer's own character. */
+export const SELF_COLOR = '#4fd8e8';
 const PLAIN_TOP_COLOR = '#2a2d35';
 const GHOST_OPACITY = 0.4;
 // Unlit enough to stay recognisable in dark maps, lit enough to sit in them.
@@ -69,13 +71,10 @@ export const SIDE_MATERIALS: Record<Side, Looks<MeshStandardMaterial>> = {
 
 export const FRAME_MATERIALS = { current: solidColor(CURRENT_COLOR), selected: solidColor(SELECTED_COLOR) };
 
-export const PLAIN_TOP_MATERIALS = looks(
-  (ghost) => new MeshBasicMaterial({ color: PLAIN_TOP_COLOR, ...ghostParams(ghost) }),
-);
-
 export const RING_MATERIALS = {
   current: new MeshBasicMaterial({ color: CURRENT_COLOR }),
   selected: new MeshBasicMaterial({ color: SELECTED_COLOR }),
+  self: new MeshBasicMaterial({ color: SELF_COLOR }),
 };
 
 const rings = new Map<string, BufferGeometry>();
@@ -155,11 +154,11 @@ export function portraitLook(texture: Texture): PortraitLook {
 
 const INITIALS_WIDTH_PX = 256;
 
-/** Card picture for a token without image: initials in white on the side color. */
-export function initialsCard(
-  initials: string,
-  color: string,
-): { texture: Texture; materials: Looks<MeshStandardMaterial> } {
+/**
+ * Picture for a token without image or type icon: initials in white on the side color, card shaped; the disc
+ * shows its centre like a portrait's.
+ */
+export function initialsTexture(initials: string, color: string): Texture {
   const canvas = document.createElement('canvas');
   canvas.width = INITIALS_WIDTH_PX;
   canvas.height = Math.round(INITIALS_WIDTH_PX * cardHeightRatio(null));
@@ -179,7 +178,7 @@ export function initialsCard(
   ctx.fillText(initials, canvas.width / 2, canvas.height / 2);
   const texture = new CanvasTexture(canvas);
   texture.colorSpace = SRGBColorSpace;
-  return { texture, materials: cardMaterials(texture) };
+  return texture;
 }
 
 const ICON_CARD_PX = 256;

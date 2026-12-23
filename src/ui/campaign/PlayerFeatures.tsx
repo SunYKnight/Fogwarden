@@ -1,43 +1,46 @@
-import { SHEET_EDIT_MODES, type PlayerFeatures, type SheetEditMode } from '@/core/model';
-import { CheckboxField, SelectField } from '../components/fields';
+import { useId } from 'react';
+import { SHEET_EDIT_MODES, type PlayerFeatures } from '@/core/model';
 import { Section } from '../kit';
+import { MODE_LABELS, PLAYER_FEATURES, type FeatureLine } from './playerFeatureList';
 
-type Switch = Exclude<keyof PlayerFeatures, 'sheetEdits'>;
+interface RowProps {
+  line: FeatureLine;
+  features: PlayerFeatures;
+  onChange: (patch: Partial<PlayerFeatures>) => void;
+}
 
-/** The campaign's player switches, in the order shown; a new switch adds its line here. */
-const PLAYER_FEATURES: { key: Switch; label: string; hint: string }[] = [
-  {
-    key: 'sheets',
-    label: 'Players see their full character sheet',
-    hint: 'Skills, spells, inventory and features on their own link.',
-  },
-  {
-    key: 'uploads',
-    label: 'Players may send pictures',
-    hint: 'PNG, JPEG or WebP up to 10 MB from their own link. You review each one under Players; nobody else sees it.',
-  },
-  {
-    key: 'chat',
-    label: 'Players may chat',
-    hint: 'With everyone or as a whisper to you. You read every line in the Chat tab next to the log.',
-  },
-  {
-    key: 'sharedRolls',
-    label: 'Players may share rolls',
-    hint: "A shared roll shows on every character's link and in the chat; other rolls stay between you and them.",
-  },
-  {
-    key: 'playerNotes',
-    label: 'Players keep notes',
-    hint: 'Saved with the campaign. You can read them on the Party tab; other players never see them.',
-  },
-];
-
-const SHEET_EDIT_LABELS: Record<SheetEditMode, string> = {
-  off: 'Never',
-  auto: 'At once',
-  approve: 'After you accept',
-};
+/** One switch: the control, then right beside it what players get in their words. */
+function FeatureRow({ line, features, onChange }: RowProps) {
+  const id = useId();
+  return (
+    <div className="player-feature">
+      {line.kind === 'toggle' ? (
+        <input
+          id={id}
+          type="checkbox"
+          checked={features[line.key]}
+          onChange={(e) => onChange({ [line.key]: e.target.checked })}
+        />
+      ) : (
+        <select
+          id={id}
+          value={features[line.key]}
+          onChange={(e) => onChange({ [line.key]: SHEET_EDIT_MODES.find((m) => m === e.target.value) ?? 'off' })}
+        >
+          {SHEET_EDIT_MODES.map((mode) => (
+            <option key={mode} value={mode}>
+              {MODE_LABELS[mode]}
+            </option>
+          ))}
+        </select>
+      )}
+      <div className="player-feature-text">
+        <label htmlFor={id}>{line.label}</label>
+        <span className="muted small">{line.hint}</span>
+      </div>
+    </div>
+  );
+}
 
 /**
  * What players get on their own links (LAN and online), all off by default so a table group sees no change. The
@@ -48,29 +51,15 @@ export function PlayerFeaturesSection(props: {
   onChange: (patch: Partial<PlayerFeatures>) => void;
 }) {
   const { features, onChange } = props;
-  const anyOn = PLAYER_FEATURES.some(({ key }) => features[key]) || features.sheetEdits !== 'off';
   return (
-    <Section title="On players' own links" collapsible defaultOpen={anyOn}>
-      <div className="col">
-        {PLAYER_FEATURES.map(({ key, label, hint }) => (
-          <div key={key}>
-            <CheckboxField label={label} value={features[key]} onChange={(on) => onChange({ [key]: on })} />
-            <p className="muted small">{hint}</p>
-          </div>
+    <Section title="What players can do">
+      <div className="player-features">
+        <p className="muted small">
+          On their own links, LAN or online; the party view on a shared screen never shows any of it.
+        </p>
+        {PLAYER_FEATURES.map((line) => (
+          <FeatureRow key={line.key} line={line} features={features} onChange={onChange} />
         ))}
-        <div>
-          <SelectField
-            label="Players change HP, slots and items"
-            value={features.sheetEdits}
-            options={SHEET_EDIT_MODES}
-            format={(mode) => SHEET_EDIT_LABELS[mode]}
-            onChange={(sheetEdits) => onChange({ sheetEdits })}
-          />
-          <p className="muted small">
-            HP, temporary HP, spell slots, death saves and hit dice; with full sheets also item counts and coins. Each
-            change is logged and can be undone.
-          </p>
-        </div>
       </div>
     </Section>
   );

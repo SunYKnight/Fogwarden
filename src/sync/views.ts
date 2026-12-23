@@ -65,6 +65,8 @@ export interface ViewLinksState {
   campaignId: string | null;
   /** That campaign's player features; all off without a campaign. */
   features: PlayerFeatures;
+  /** Who plays each party member of that campaign, by member id; empty names are left out. */
+  players: Record<string, string>;
 }
 
 export const useViewLinksStore = create<ViewLinksState>(() => ({
@@ -73,6 +75,7 @@ export const useViewLinksStore = create<ViewLinksState>(() => ({
   tokens: {},
   campaignId: null,
   features: noPlayerFeatures(),
+  players: {},
 }));
 
 /** Token → view, the form the LAN server and the relay check links against. */
@@ -109,6 +112,21 @@ export async function rotateLink(view: string): Promise<void> {
   await setSettings({ ...settings, playerLinks });
 }
 
+// Campaign whose links the DM asked for while no encounter is open, and the
+// running `startViewLinks`'s update to apply it.
+let wantedCampaign: string | null = null;
+let refreshLinks: (() => void) | null = null;
+
+/**
+ * Makes `campaignId`'s party the linked characters, as playing one of its encounters does; an open encounter's
+ * campaign keeps its links. Another campaign's links stop working until its party is linked again; they stay the
+ * same, so printed links work again then.
+ */
+export function linkCampaign(campaignId: string): void {
+  wantedCampaign = campaignId;
+  refreshLinks?.();
+}
+
 /**
  * Keeps `useViewLinksStore` in step with the open encounter, its campaign's party and player features and
  * `settings.playerLinks`, and creates the link secret on first use.
@@ -134,6 +152,7 @@ export function startViewLinks(): () => void {
           const loaded = campaigns.find((c) => c.id === campaignId);
           const features = loaded?.playerFeatures ?? noPlayerFeatures();
           party = { campaignId, members: loaded?.party ?? [] };
+          const players = Object.fromEntries(party.members.filter((m) => m.player).map((m) => [m.id, m.player]));
           // Edits waiting since the last run show before their players are
           // back, and session state is at hand when the party joins.
           for (const member of party.members) {
@@ -142,6 +161,9 @@ export function startViewLinks(): () => void {
           // A new object would push the links and republish every view.
           if (JSON.stringify(features) !== JSON.stringify(useViewLinksStore.getState().features)) {
             useViewLinksStore.setState({ features });
+          }
+          if (JSON.stringify(players) !== JSON.stringify(useViewLinksStore.getState().players)) {
+            useViewLinksStore.setState({ players });
           }
           update();
         }
@@ -153,13 +175,18 @@ export function startViewLinks(): () => void {
     const { settings, setSettings, reportError, route } = useAppStore.getState();
     const { encounter } = useEncounterStore.getState();
     const current = useViewLinksStore.getState();
-    const views = encounter ? playerViews(encounter) : current.views;
+    // An open encounter decides; a campaign asked for only counts without one.
+    if (encounter) wantedCampaign = null;
+    const next = encounter?.campaignId ?? wantedCampaign ?? campaign;
     // Another campaign's players must not keep a way in.
-    const sameCampaign = !encounter || encounter.campaignId === campaign;
-    campaign = encounter?.campaignId ?? campaign;
+    const sameCampaign = next === campaign;
+    campaign = next;
+    // Without an encounter the last one's characters stay, unless another
+    // campaign's party was asked for.
+    const views = encounter ? playerViews(encounter) : sameCampaign ? current.views : [PARTY];
     // Another campaign's switches stay off until its own are read.
     if (campaign !== current.campaignId) {
-      useViewLinksStore.setState({ campaignId: campaign, features: noPlayerFeatures() });
+      useViewLinksStore.setState({ campaignId: campaign, features: noPlayerFeatures(), players: {} });
     }
     const askKey = `${campaign}|${encounter?.id ?? ''}`;
     if (campaign !== null && (askKey !== partyAsked.key || route !== partyAsked.route)) {
@@ -204,6 +231,7 @@ export function startViewLinks(): () => void {
     }
   };
 
+  refreshLinks = update;
   const unsubscribers = [
     useAppStore.subscribe(update),
     useEncounterStore.subscribe(update),
@@ -213,6 +241,7 @@ export function startViewLinks(): () => void {
   ];
   update();
   return () => {
+    refreshLinks = null;
     for (const unsubscribe of unsubscribers) {
       unsubscribe();
     }

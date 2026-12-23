@@ -210,6 +210,23 @@ describe('relay sockets', () => {
     expect(await dm.message((m) => m.includes('"sheetEdit"'))).toBe(`A\n${edit}`);
   });
 
+  it("forwards players' own conditions and initiative rebuilt and tagged with the view", async () => {
+    await putLinks({ [TOKEN_A]: 'A' });
+    const dm = connect(`${base}/ws`, [RELAY_DM_PROTOCOL, DM_KEY]);
+    await dm.opened;
+    const a = player(TOKEN_A);
+    await a.opened;
+    const message = (payload: string) => `{"protocol":4,"from":"player","payload":${payload}}`;
+    const effect = message(
+      '{"type":"selfEffect","combatantId":"A","effect":{"field":"concentration","spell":"Bless","value":true}}',
+    );
+    const initiative = message('{"type":"initiative","combatantId":"A"}');
+    a.socket.send(effect);
+    a.socket.send(initiative);
+    expect(await dm.message((m) => m.includes('"selfEffect"'))).toBe(`A\n${effect}`);
+    expect(await dm.message((m) => m.includes('"initiative"'))).toBe(`A\n${initiative}`);
+  });
+
   it("closes a player socket whose request is malformed or for another view's token", async () => {
     await putLinks({ [TOKEN_A]: 'A', [TOKEN_B]: 'party' });
     const sends = async (token: string, payload: string) => {
@@ -234,6 +251,15 @@ describe('relay sockets', () => {
     expect(await sends(TOKEN_A, '{"type":"sheetEdit","combatantId":"A","edit":{"field":"name","value":3}}')).toBe(1008);
     expect(await sends(TOKEN_A, '{"type":"chat","text":"","to":"all"}')).toBe(1008);
     expect(await sends(TOKEN_A, '{"type":"chat","text":"Hi","to":"B"}')).toBe(1008);
+    // Own conditions and initiative: never from the party screen or for another character, no smuggled result.
+    const prone = '"effect":{"field":"condition","condition":"prone","value":true}';
+    expect(await sends(TOKEN_B, `{"type":"selfEffect","combatantId":"party",${prone}}`)).toBe(1008);
+    expect(await sends(TOKEN_A, `{"type":"selfEffect","combatantId":"B",${prone}}`)).toBe(1008);
+    const blessed = '"effect":{"field":"condition","condition":"blessed","value":true}';
+    expect(await sends(TOKEN_A, `{"type":"selfEffect","combatantId":"A",${blessed}}`)).toBe(1008);
+    expect(await sends(TOKEN_B, '{"type":"initiative","combatantId":"party"}')).toBe(1008);
+    expect(await sends(TOKEN_A, '{"type":"initiative","combatantId":"B"}')).toBe(1008);
+    expect(await sends(TOKEN_A, '{"type":"initiative","combatantId":"A","total":20}')).toBe(1008);
   });
 
   it('drops player messages beyond the rate limit', async () => {

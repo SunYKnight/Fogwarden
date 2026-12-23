@@ -55,6 +55,15 @@ procedural drawing code without third-party artwork, and dedicated to the public
 (https://creativecommons.org/publicdomain/zero/1.0/legalcode). Its sample campaign uses SRD 5.1 monsters, which it
 imports from the D&D 5e API.
 
+### Wall textures, Poly Haven and ambientCG (CC0 1.0)
+
+The wall, roof and cliff textures in `src/render/materials/textures/` come from Poly Haven (https://polyhaven.com;
+by Rob Tuytel, Amal Kumar, Dario Barresi, Dimitrios Savva and Rico Cilliers) and ambientCG (https://ambientcg.com,
+by Lennart Demes), both dedicated to the public domain under CC0 1.0
+(https://creativecommons.org/publicdomain/zero/1.0/). Changes: scaled to 512 px, stored as WebP, colours adjusted;
+the timber frame is composed from two of them and the hedge is this project's own drawing. File-by-file sources:
+`src/render/materials/textures/LICENSE.md`.
+
 ## Software
 
 Direct dependencies and their licenses (from each package's `package.json` and `cargo metadata`); the full license

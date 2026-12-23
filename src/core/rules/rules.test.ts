@@ -3,7 +3,7 @@ import { createMap } from '../model/factories';
 import type { AreaShape } from '../model/marker';
 import { abilityModifier, formatCr, formatModifier, proficiencyBonusForCr, xpForCr } from './abilities';
 import { averageDice, DiceError, parseDice, rollDice } from './dice';
-import { gridDistanceFt } from './distance';
+import { gridDistanceFt, measureLabel } from './distance';
 import { areaCells, areaOutline } from './templates';
 
 /** Deterministic rng returning the given values in order; die = 1 + floor(v * sides). */
@@ -109,6 +109,14 @@ describe('gridDistanceFt', () => {
 
   it('measures square to square regardless of the position inside a square', () => {
     expect(gridDistanceFt({ x: 0.1, y: 0.1 }, { x: 9.9, y: 4.9 }, grid, '5-5-5')).toBe(5);
+  });
+
+  it('labels a ruler with the grid distance by the rule and the straight distance', () => {
+    const from = { x: 2.5, y: 2.5, elevationFt: 0 };
+    const to = { x: 12.5, y: 12.5, elevationFt: 0 };
+    expect(measureLabel(from, to, grid, '5-5-5')).toBe('10 ft · 14.1 ft direct');
+    expect(measureLabel(from, to, grid, '5-10-5')).toBe('15 ft · 14.1 ft direct');
+    expect(measureLabel(from, { ...from, elevationFt: 10 }, grid, '5-5-5')).toBe('0 ft · 10.0 ft direct');
   });
 });
 

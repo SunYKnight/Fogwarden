@@ -14,8 +14,10 @@ import {
 } from '@/core/model';
 import { HeightField } from '@/core/terrain/heightfield';
 import type { Repository } from '@/data/repository';
+import { areaExpiry } from '@/state/areaLifetime';
 import { addEffect, effectExpiry } from '@/state/combatRules';
-import { createPc, spawnCombatant, type PcOptions } from '@/state/encounterActions';
+import { addParty, spawnCombatant } from '@/state/encounterActions';
+import { SAMPLE_CHARACTERS, SAMPLE_PARTY, type SamplePc } from './sampleParty';
 
 /** Shipped sample map built by `tools/build-sample.ts`. */
 export const SAMPLE_MAP: DocRef = { area: 'content', id: 'sample-chapel' };
@@ -44,12 +46,23 @@ export const SAMPLE_MONSTER_INDEXES = [SAMPLE_GOBLIN, ...Object.values(SRD)].map
   ref.id.slice(SRD_ID_PREFIX.length),
 );
 
+/** Stat blocks of the party's characters by character. */
+type SampleParty = Record<SamplePc, Creature>;
+
+/** The characters as shipped, for building the ambush without a data folder. */
+const SHIPPED_PARTY: SampleParty = {
+  thorin: SAMPLE_CHARACTERS.thorin.creature,
+  elara: SAMPLE_CHARACTERS.elara.creature,
+  mirren: SAMPLE_CHARACTERS.mirren.creature,
+};
+
 /** Library documents the sample encounters are built from. */
 export interface SampleLibrary {
   map: BattleMap;
   goblin: Creature;
   moonbeam: MarkerTemplate;
   creatures: Record<SampleCreature, Creature>;
+  party: SampleParty;
 }
 
 /** Squares (column, row) matching the drawing: campfire, altar, breach. */
@@ -59,13 +72,6 @@ const GOBLIN_SQUARES: [number, number][] = [
   [10, 5],
   [14, 7],
 ];
-
-/** Example party; Mirren joins in the second session. */
-const PARTY = {
-  thorin: { name: 'Thorin (dwarf fighter)', level: 3, armorClass: 18, maxHp: 28, senses: { darkvision: 60 } },
-  elara: { name: 'Elara (human cleric)', level: 3, armorClass: 16, maxHp: 24, senses: {} },
-  mirren: { name: 'Mirren (half-elf druid)', level: 3, armorClass: 14, maxHp: 21, senses: { darkvision: 60 } },
-} satisfies Record<string, Omit<PcOptions, 'visionSource'>>;
 
 /** Values of the Torch preset in the combatant's light picker. */
 const TORCH: CarriedLight = { name: 'Torch', brightFt: 20, dimFt: 20, color: '#ffb347' };
@@ -81,8 +87,20 @@ function squarePlacer(map: BattleMap): (square: readonly [number, number]) => Ma
   };
 }
 
-function partyMember(pc: Omit<PcOptions, 'visionSource'>, position: MapPoint | null): Combatant {
-  return { ...createPc({ ...pc, senses: { ...pc.senses }, visionSource: true }), position };
+/**
+ * Adds `pcs` as the Add dialog's party button does, so each player's link stays the same in every encounter,
+ * and places them at their points (null: not on the map yet).
+ */
+function joinParty(encounter: Encounter, party: SampleParty, pcs: [SamplePc, MapPoint | null][]): Combatant[] {
+  addParty(
+    encounter,
+    pcs.map(([pc]) => ({ member: SAMPLE_PARTY[pc], creature: party[pc] })),
+  );
+  return pcs.map(([pc, position]) => {
+    const joined = encounter.combatants.find((c) => c.id === SAMPLE_PARTY[pc].id)!;
+    joined.position = position;
+    return joined;
+  });
 }
 
 /** `count` numbered, unplaced combatants of one creature with average hit points. */
@@ -96,21 +114,25 @@ function spawnGroup(creature: Creature, ref: DocRef, side: Side, count: number):
   );
 }
 
-/** Four SRD goblins and two example PCs placed on square centers at terrain height. */
-export function createSampleEncounter(map: BattleMap, goblin: Creature): Encounter {
+/** Four SRD goblins and two party members placed on square centers at terrain height. */
+export function createSampleEncounter(map: BattleMap, goblin: Creature, party = SHIPPED_PARTY): Encounter {
   const at = squarePlacer(map);
-  const encounter = createEncounter('Goblin ambush at the chapel', SAMPLE_CAMPAIGN_ID, SAMPLE_MAP);
+  const encounter: Encounter = {
+    ...createEncounter('Goblin ambush at the chapel', SAMPLE_CAMPAIGN_ID, SAMPLE_MAP),
+    id: SAMPLE_ENCOUNTER_ID,
+    notes: 'Grisk, the goblin boss, waits by the campfire and flees once two goblins fall.',
+  };
+  // Mirren joins the party in the second session.
+  joinParty(encounter, party, [
+    ['thorin', at([9, 14])],
+    ['elara', at([10, 15])],
+  ]);
   const goblins = spawnGroup(goblin, SAMPLE_GOBLIN, 'enemy', GOBLIN_SQUARES.length).map((c, i) => ({
     ...c,
     position: at(GOBLIN_SQUARES[i]!),
   }));
-  const party = [partyMember(PARTY.thorin, at([9, 14])), partyMember(PARTY.elara, at([10, 15]))];
-  return {
-    ...encounter,
-    id: SAMPLE_ENCOUNTER_ID,
-    combatants: [...party, ...goblins],
-    notes: 'Grisk, the goblin boss, waits by the campfire and flees once two goblins fall.',
-  };
+  encounter.combatants.push(...goblins);
+  return encounter;
 }
 
 /**
@@ -120,9 +142,6 @@ export function createSampleEncounter(map: BattleMap, goblin: Creature): Encount
 function createNightEncounter(library: SampleLibrary): Encounter {
   const at = squarePlacer(library.map);
   const { creatures } = library;
-  const thorin = partyMember(PARTY.thorin, at([9, 9]));
-  const elara = { ...partyMember(PARTY.elara, at([10, 10])), light: TORCH, concentrating: true };
-  const mirren = { ...partyMember(PARTY.mirren, at([9, 11])), concentrating: true };
   const skeletons = spawnGroup(creatures.skeleton, SRD.skeleton, 'enemy', 2).map((c, i) => ({
     ...c,
     position: at([9 + 2 * i, 5]),
@@ -138,12 +157,11 @@ function createNightEncounter(library: SampleLibrary): Encounter {
   const encounter: Encounter = {
     ...createEncounter('Night vigil in the chapel', SAMPLE_CAMPAIGN_ID, SAMPLE_MAP),
     id: SAMPLE_NIGHT_ID,
-    combatants: [thorin, elara, mirren, ...skeletons, ghoul!, shadow!],
     markers: [
       {
         id: `${SAMPLE_NIGHT_ID}-moonbeam`,
         templateId: moonbeam.id,
-        label: `${moonbeam.name} (Mirren)`,
+        label: moonbeam.name,
         shape: moonbeam.shape,
         sizeFt: moonbeam.sizeFt,
         widthFt: moonbeam.widthFt,
@@ -162,8 +180,17 @@ function createNightEncounter(library: SampleLibrary): Encounter {
       'unseen in the south-west corner. Thorin and Mirren see in the dark, Elara carries a torch.',
     atmosphere: { ...defaultAtmosphere(), mood: 'exploration', minute: 23 * 60 + 30, weather: 'fog' },
   };
+  const [thorin, elara, mirren] = joinParty(encounter, library.party, [
+    ['thorin', at([9, 9])],
+    ['elara', at([10, 10])],
+    ['mirren', at([9, 11])],
+  ]);
+  elara!.light = TORCH;
+  elara!.concentrating = true;
+  mirren!.concentrating = true;
+  encounter.combatants.push(...skeletons, ghoul!, shadow!);
   // The tracker counts these down, so they start as if just cast.
-  addEffect(encounter, thorin, 'Bless', null, effectExpiry(encounter, thorin.id, { kind: 'rounds', rounds: 10 }));
+  addEffect(encounter, thorin!, 'Bless', null, effectExpiry(encounter, thorin!.id, { kind: 'rounds', rounds: 10 }));
   const turned = skeletons[1]!;
   addEffect(
     encounter,
@@ -172,6 +199,10 @@ function createNightEncounter(library: SampleLibrary): Encounter {
     'frightened',
     effectExpiry(encounter, turned.id, { kind: 'rounds', rounds: 10 }),
   );
+  // Mirren holds the Moonbeam: it ends with her concentration or its minute.
+  const expires = areaExpiry(encounter, 10);
+  const held = { sourceCombatantId: mirren!.id, concentration: true, ...(expires && { expires }) };
+  Object.assign(encounter.markers[0]!, held);
   return encounter;
 }
 
@@ -183,43 +214,56 @@ function createPreparedEncounter(library: SampleLibrary): Encounter {
     name: 'Brother Aldric',
     notes: 'Fights from behind the altar; surrenders below 10 hit points.',
   }));
-  return {
+  const encounter: Encounter = {
     ...createEncounter("Brother Aldric's midnight rite", SAMPLE_CAMPAIGN_ID, SAMPLE_MAP),
     id: SAMPLE_PREPARED_ID,
-    combatants: [
-      partyMember(PARTY.thorin, null),
-      partyMember(PARTY.elara, null),
-      partyMember(PARTY.mirren, null),
-      aldric!,
-      ...spawnGroup(creatures.cultist, SRD.cultist, 'enemy', 3),
-      ...spawnGroup(creatures.zombie, SRD.zombie, 'enemy', 2),
-    ],
     notes:
       'Nobody is on the map yet: click "not on map – place" in the set-up bar and place everyone one ' +
       'after another. The cultists stand around the altar, the zombies guard the door.',
     atmosphere: { ...defaultAtmosphere(), mood: 'exploration', combatMood: 'boss', minute: 0 },
   };
+  joinParty(encounter, library.party, [
+    ['thorin', null],
+    ['elara', null],
+    ['mirren', null],
+  ]);
+  encounter.combatants.push(
+    aldric!,
+    ...spawnGroup(creatures.cultist, SRD.cultist, 'enemy', 3),
+    ...spawnGroup(creatures.zombie, SRD.zombie, 'enemy', 2),
+  );
+  return encounter;
 }
 
 /** Loads what the sample encounters need; fails with the repository's message when a pack is disabled. */
 export async function loadSampleLibrary(repository: Repository): Promise<SampleLibrary> {
-  const [map, goblin, moonbeam, skeleton, ghoul, shadow, cultFanatic, cultist, zombie] = await Promise.all([
-    repository.load('map', SAMPLE_MAP),
-    repository.load('creature', SAMPLE_GOBLIN),
-    repository.load('marker', SAMPLE_MOONBEAM),
-    repository.load('creature', SRD.skeleton),
-    repository.load('creature', SRD.ghoul),
-    repository.load('creature', SRD.shadow),
-    repository.load('creature', SRD.cultFanatic),
-    repository.load('creature', SRD.cultist),
-    repository.load('creature', SRD.zombie),
-  ]);
-  return { map, goblin, moonbeam, creatures: { skeleton, ghoul, shadow, cultFanatic, cultist, zombie } };
+  const [map, goblin, moonbeam, skeleton, ghoul, shadow, cultFanatic, cultist, zombie, thorin, elara, mirren] =
+    await Promise.all([
+      repository.load('map', SAMPLE_MAP),
+      repository.load('creature', SAMPLE_GOBLIN),
+      repository.load('marker', SAMPLE_MOONBEAM),
+      repository.load('creature', SRD.skeleton),
+      repository.load('creature', SRD.ghoul),
+      repository.load('creature', SRD.shadow),
+      repository.load('creature', SRD.cultFanatic),
+      repository.load('creature', SRD.cultist),
+      repository.load('creature', SRD.zombie),
+      repository.load('creature', SAMPLE_PARTY.thorin.creature),
+      repository.load('creature', SAMPLE_PARTY.elara.creature),
+      repository.load('creature', SAMPLE_PARTY.mirren.creature),
+    ]);
+  return {
+    map,
+    goblin,
+    moonbeam,
+    creatures: { skeleton, ghoul, shadow, cultFanatic, cultist, zombie },
+    party: { thorin, elara, mirren },
+  };
 }
 
 /** Builders of the sample encounters by id. */
 export const SAMPLE_ENCOUNTERS: Record<string, (library: SampleLibrary) => Encounter> = {
-  [SAMPLE_ENCOUNTER_ID]: (library) => createSampleEncounter(library.map, library.goblin),
+  [SAMPLE_ENCOUNTER_ID]: (library) => createSampleEncounter(library.map, library.goblin, library.party),
   [SAMPLE_NIGHT_ID]: createNightEncounter,
   [SAMPLE_PREPARED_ID]: createPreparedEncounter,
 };

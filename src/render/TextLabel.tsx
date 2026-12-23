@@ -1,12 +1,14 @@
 import { useFrame } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
-import { CanvasTexture, LinearFilter, PerspectiveCamera, SRGBColorSpace, Sprite, Vector3 } from 'three';
+import { CanvasTexture, PerspectiveCamera, SRGBColorSpace, Sprite, Vector3 } from 'three';
 import { noRaycast } from './structures/hooks';
 
 export interface LabelLine {
   text: string;
   color?: string;
   bold?: boolean;
+  /** Pill behind this line's text, making it a badge. */
+  background?: string;
 }
 
 interface TextLabelProps {
@@ -23,14 +25,18 @@ interface TextLabelProps {
   maxTextPx?: number;
   /** World width the label shrinks to when zoomed out, so neighbours' labels do not overlap. */
   maxWidthFt?: number;
+  /** Which edge sits at `position`: 0.5 the middle, 0 the bottom edge, 1 the top edge. */
+  anchorY?: number;
 }
 
-const FONT_PX = 11;
-const LINE_PX = 14;
+const FONT_PX = 12;
+const LINE_PX = 15;
 const PAD_PX = 4;
 const BAR_PX = 3;
-// Drawn at 3x so the label stays sharp on high-DPI screens.
-const SUPERSAMPLE = 3;
+const PILL_PAD_PX = 4;
+// Below this share of its screen size text turns unreadable; overlapping a
+// neighbour's label is the lesser evil.
+const MIN_FIT = 0.85;
 const LABEL_BACKGROUND = 'rgba(0, 0, 0, 0.65)';
 
 interface LabelImage {
@@ -63,14 +69,17 @@ function drawLabel(input: LabelLine[], bar: TextLabelProps['bar'], background: s
   const textWidth = Math.max(
     ...lines.map((l) => {
       ctx.font = font(l.bold ?? false);
-      return ctx.measureText(l.text).width;
+      return ctx.measureText(l.text).width + (l.background ? PILL_PAD_PX * 2 : 0);
     }),
   );
   const widthPx = Math.ceil(textWidth) + PAD_PX * 2;
   const heightPx = lines.length * LINE_PX + PAD_PX * 2 + (bar ? BAR_PX + 2 : 0);
-  canvas.width = widthPx * SUPERSAMPLE;
-  canvas.height = heightPx * SUPERSAMPLE;
-  ctx.scale(SUPERSAMPLE, SUPERSAMPLE);
+  // One texel per device pixel keeps the text sharp; mipmaps keep it clean
+  // when the label shrinks.
+  const supersample = Math.max(1, Math.ceil(window.devicePixelRatio));
+  canvas.width = widthPx * supersample;
+  canvas.height = heightPx * supersample;
+  ctx.scale(supersample, supersample);
   ctx.fillStyle = background;
   ctx.beginPath();
   ctx.roundRect(0, 0, widthPx, heightPx, 3);
@@ -78,9 +87,17 @@ function drawLabel(input: LabelLine[], bar: TextLabelProps['bar'], background: s
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   lines.forEach((line, i) => {
+    const y = PAD_PX + LINE_PX * (i + 0.5);
     ctx.font = font(line.bold ?? false);
+    if (line.background) {
+      const pillWidth = ctx.measureText(line.text).width + PILL_PAD_PX * 2;
+      ctx.fillStyle = line.background;
+      ctx.beginPath();
+      ctx.roundRect((widthPx - pillWidth) / 2, y - LINE_PX / 2 + 1, pillWidth, LINE_PX - 2, 3);
+      ctx.fill();
+    }
     ctx.fillStyle = line.color ?? '#ffffff';
-    ctx.fillText(line.text, widthPx / 2, PAD_PX + LINE_PX * (i + 0.5));
+    ctx.fillText(line.text, widthPx / 2, y);
   });
   if (bar) {
     const y = PAD_PX + lines.length * LINE_PX + 1;
@@ -91,7 +108,6 @@ function drawLabel(input: LabelLine[], bar: TextLabelProps['bar'], background: s
   }
   const texture = new CanvasTexture(canvas);
   texture.colorSpace = SRGBColorSpace;
-  texture.minFilter = LinearFilter;
   return { texture, widthPx, heightPx };
 }
 
@@ -103,7 +119,7 @@ const scratch = new Vector3();
  */
 export function TextLabel(props: TextLabelProps) {
   const { position, lines, bar = null, opacity = 1, pickable = false, background = LABEL_BACKGROUND } = props;
-  const { maxTextPx = Infinity, maxWidthFt = Infinity } = props;
+  const { maxTextPx = Infinity, maxWidthFt = Infinity, anchorY = 0.5 } = props;
   const sprite = useRef<Sprite>(null);
   // Parsing the key back keeps the memo honest without a lint suppression.
   const key = JSON.stringify([lines, bar, background, maxTextPx]);
@@ -122,13 +138,19 @@ export function TextLabel(props: TextLabelProps) {
         camera instanceof PerspectiveCamera
           ? (2 * distance * Math.tan((camera.fov * Math.PI) / 360)) / size.height
           : 1 / camera.zoom;
-      const fit = Math.min(perPixel, maxWidthFt / image.widthPx);
+      const fit = Math.max(Math.min(perPixel, maxWidthFt / image.widthPx), perPixel * MIN_FIT);
       current.scale.set(image.widthPx * fit, image.heightPx * fit, 1);
     }
   });
 
   return (
-    <sprite ref={sprite} position={position} raycast={pickable ? Sprite.prototype.raycast : noRaycast} renderOrder={10}>
+    <sprite
+      ref={sprite}
+      position={position}
+      center={[0.5, anchorY]}
+      raycast={pickable ? Sprite.prototype.raycast : noRaycast}
+      renderOrder={10}
+    >
       <spriteMaterial map={image.texture} transparent opacity={opacity} depthTest={false} depthWrite={false} />
     </sprite>
   );

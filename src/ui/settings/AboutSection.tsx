@@ -97,6 +97,10 @@ export function AboutSection({ settings, save }: { settings: Settings; save: (s:
           Creature type icons by Lorc and Delapouite from game-icons.net, licensed under CC BY 3.0
           (creativecommons.org/licenses/by/3.0).
         </p>
+        <p className="muted small">
+          Wall, roof and cliff textures from Poly Haven (polyhaven.com) and ambientCG (ambientcg.com), public domain
+          (CC0 1.0).
+        </p>
         <div className="row">
           <Button icon="book" label="Licenses" onClick={() => setLicenses(true)} />
         </div>

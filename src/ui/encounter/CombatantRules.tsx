@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { CONDITIONS, type CarriedLight, type Combatant, type Condition, type Creature } from '@/core/model';
 import { creatureResources } from '@/core/rules/resources';
 import { useAppStore } from '@/state/appStore';
@@ -8,15 +8,16 @@ import {
   effectExpiry,
   removeEffect,
   rollDeathSave,
+  setCondition,
   stabilize,
   type EffectDuration,
 } from '@/state/combatRules';
 import { addLog, currentCombatant } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
-import { CheckboxField, NumberField, SelectField, TextField } from '../components/fields';
+import { NumberField, SelectField, TextField } from '../components/fields';
 import { titleCase } from '../creature/StatBlock';
-import { Button, Section } from '../kit';
-import { patchCombatant } from './combatantCommands';
+import { Button, conditionRule, Section, Term } from '../kit';
+import { patchCombatant, setCarriedLight, toggleCondition, TORCH } from './combatantCommands';
 
 /** Row of `total` pips, the first `used` filled; clicking a pip fills up to it or empties from it. */
 function Pips({
@@ -159,26 +160,96 @@ function AddEffectForm({ c }: { c: Combatant }) {
   );
 }
 
-/** Timed effects and concentration; expired effects are removed when turns advance. */
+/** Level 0 lifts the condition with any effect imposing it. */
+function setExhaustion(c: Combatant, level: number): void {
+  patchCombatant(c.id, `Exhaustion of ${c.name}`, (d, e) => {
+    setCondition(d, 'exhaustion', level > 0);
+    if (level > 0) d.exhaustionLevel = level;
+    else delete d.exhaustionLevel;
+    addLog(e, 'note', level > 0 ? `${d.name}: exhaustion level ${level}` : `${d.name} is no longer exhausted`);
+  });
+}
+
+/** Rule text, and which timed effects end when the DM lifts the condition by hand. */
+function conditionTitle(c: Combatant, condition: Condition): string {
+  const from = c.effects.filter((e) => e.condition === condition).map((e) => e.name);
+  const source = from.length > 0 ? `\nFrom ${from.join(', ')}: removing it ends that effect.` : '';
+  return `${titleCase(condition)}: ${conditionRule(condition)}${source}`;
+}
+
+/** Every condition as a chip, the active ones highlighted; one click adds or removes it. */
+export function ConditionsSection({ c }: { c: Combatant }) {
+  const exhaustion = c.conditions.includes('exhaustion') ? (c.exhaustionLevel ?? 1) : 0;
+  return (
+    <Section title="Conditions">
+      <div className="chips effect-conditions">
+        {CONDITIONS.map((condition) => {
+          const on = c.conditions.includes(condition);
+          return (
+            <button
+              key={condition}
+              type="button"
+              className={on ? 'chip active' : 'chip'}
+              aria-pressed={on}
+              title={conditionTitle(c, condition)}
+              onClick={() =>
+                condition === 'exhaustion' ? setExhaustion(c, on ? 0 : 1) : toggleCondition(c.id, condition)
+              }
+            >
+              {titleCase(condition)}
+              {condition === 'exhaustion' && on && ` ${exhaustion}`}
+            </button>
+          );
+        })}
+      </div>
+      {exhaustion > 0 && (
+        <div className="row exhaustion-row">
+          <span className="small" title={conditionRule('exhaustion')}>
+            Exhaustion level {exhaustion}
+          </span>
+          <Pips label="Exhaustion level" total={6} used={exhaustion} tone="bad" onChange={(v) => setExhaustion(c, v)} />
+        </div>
+      )}
+    </Section>
+  );
+}
+
+/** Own row: the checkbox with the rules word, the save it costs underneath. */
+function ConcentrationRow({ c }: { c: Combatant }) {
+  const id = useId();
+  return (
+    <div className="concentration-row">
+      <input
+        id={id}
+        type="checkbox"
+        checked={c.concentrating}
+        onChange={(e) => {
+          const on = e.target.checked;
+          patchCombatant(c.id, `Concentration of ${c.name}`, (d, encounter) => {
+            d.concentrating = on;
+            addLog(encounter, 'note', `${d.name} ${on ? 'concentrates' : 'stops concentrating'}`);
+          });
+        }}
+      />
+      <label htmlFor={id}>
+        <Term k="concentration">Concentrating</Term> on a spell
+      </label>
+      <span className="muted small">Damage asks for a Constitution save.</span>
+    </div>
+  );
+}
+
+/** Concentration and timed effects; expired effects are removed when turns advance. */
 export function EffectsSection({ c }: { c: Combatant }) {
   const encounter = useEncounterStore((s) => s.encounter);
   return (
     <Section title="Timed effects">
-      <CheckboxField
-        label="Concentrating (asks for a CON save on damage)"
-        value={c.concentrating}
-        onChange={(v) =>
-          patchCombatant(c.id, `Concentration of ${c.name}`, (d, e) => {
-            d.concentrating = v;
-            addLog(e, 'note', `${d.name} ${v ? 'concentrates' : 'stops concentrating'}`);
-          })
-        }
-      />
+      <ConcentrationRow c={c} />
       {c.effects.length > 0 && encounter && (
         <ul className="effect-list">
           {c.effects.map((effect) => (
             <li key={effect.id} className="row">
-              <span className="grow">
+              <span className="grow" title={effect.condition ? conditionTitle(c, effect.condition) : undefined}>
                 {effect.name}
                 <span className="muted small">
                   {' '}
@@ -290,34 +361,32 @@ type LightPreset = 'none' | 'candle' | 'torch' | 'lantern' | 'light';
 const LIGHT_PRESETS: Record<LightPreset, CarriedLight | null> = {
   none: null,
   candle: { name: 'Candle', brightFt: 5, dimFt: 5, color: '#ffc46b' },
-  torch: { name: 'Torch', brightFt: 20, dimFt: 20, color: '#ffb347' },
+  torch: TORCH,
   lantern: { name: 'Lantern', brightFt: 30, dimFt: 30, color: '#ffd28a' },
   light: { name: 'Light (cantrip)', brightFt: 20, dimFt: 20, color: '#fff4dc' },
 };
 const LIGHT_KINDS = Object.keys(LIGHT_PRESETS) as LightPreset[];
 
-/** Light following the token; it lights the map for every vision source. */
+/** Light following the token; it lights the map for every vision source. One click lights or puts out a torch. */
 export function CarriedLightField({ c }: { c: Combatant }) {
   const value = LIGHT_KINDS.find((k) => LIGHT_PRESETS[k]?.name === c.light?.name) ?? 'none';
   return (
-    <SelectField
-      label="Carries light"
-      value={value}
-      options={LIGHT_KINDS}
-      format={(k) => {
-        const light = LIGHT_PRESETS[k];
-        return light ? `${light.name} (${light.brightFt} ft + ${light.dimFt} ft dim)` : 'None';
-      }}
-      onChange={(k) =>
-        patchCombatant(c.id, `Light of ${c.name}`, (d, e) => {
-          d.light = LIGHT_PRESETS[k];
-          addLog(
-            e,
-            'note',
-            d.light ? `${d.name} carries a ${d.light.name.toLowerCase()}` : `${d.name} carries no light`,
-          );
-        })
-      }
-    />
+    <>
+      <SelectField
+        label="Carries light"
+        value={value}
+        options={LIGHT_KINDS}
+        format={(k) => {
+          const light = LIGHT_PRESETS[k];
+          return light ? `${light.name} (${light.brightFt} ft + ${light.dimFt} ft dim)` : 'None';
+        }}
+        onChange={(k) => setCarriedLight(c.id, LIGHT_PRESETS[k])}
+      />
+      <Button
+        icon="light"
+        label={c.light ? `Put out ${c.light.name.toLowerCase()}` : 'Light a torch'}
+        onClick={() => setCarriedLight(c.id, c.light ? null : TORCH)}
+      />
+    </>
   );
 }

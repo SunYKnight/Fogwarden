@@ -7,7 +7,7 @@ import { Button, PageHeader, Tabs, type TabSpec } from '../kit';
 import { attachPortraitsFromApi, attachPortraitsFromFolder } from '../library/AttachPortraitsDialog';
 import { openAuroraImport, openCreatureImport, openDndApiImport } from '../library/compendiumUi';
 import { CreatureLibrary } from '../library/CreatureLibrary';
-import { ItemLibrary, ReferenceActions, SpellLibrary } from '../library/ItemSpellLibrary';
+import { ItemActions, ItemLibrary, SpellActions, SpellLibrary } from '../library/ItemSpellLibrary';
 import { MarkerActions, MarkerLibrary } from '../library/MarkerLibrary';
 import { PlayerActions, PlayerLibrary } from '../library/PlayerLibrary';
 import { MenuButton } from '../library/SplitButton';
@@ -81,8 +81,8 @@ const COMPENDIUM_TABS: CompendiumTabSpec[] = [
     Body: PlayerLibrary,
     Actions: PlayerActions,
   },
-  { id: 'items', label: 'Items', icon: 'shield', kinds: ['item'], Body: ItemLibrary, Actions: ReferenceActions },
-  { id: 'spells', label: 'Spells', icon: 'book', kinds: ['spell'], Body: SpellLibrary, Actions: ReferenceActions },
+  { id: 'items', label: 'Items', icon: 'shield', kinds: ['item'], Body: ItemLibrary, Actions: ItemActions },
+  { id: 'spells', label: 'Spells', icon: 'book', kinds: ['spell'], Body: SpellLibrary, Actions: SpellActions },
   {
     id: 'markers',
     label: 'Area templates',

@@ -7,6 +7,7 @@ import {
   type XpThresholds,
 } from '@/core/rules/difficulty';
 import { useLibraryStore } from '@/state/libraryStore';
+import { Term } from '../kit';
 
 const DIFFICULTY_LABEL: Record<Difficulty, string> = {
   trivial: 'Trivial',
@@ -101,7 +102,11 @@ export function DifficultyBreakdown({ combatants }: { combatants: readonly Comba
     <div className="col difficulty-breakdown">
       <div className="row">
         <span className={`difficulty difficulty-${tone}`}>{label}</span>
-        {report && <span className="muted small">{xp(report.adjustedXp)} adjusted XP</span>}
+        {report && (
+          <span className="muted small">
+            {xp(report.adjustedXp)} <Term k="adjustedXp">adjusted XP</Term>
+          </span>
+        )}
       </div>
       {report ? (
         <>

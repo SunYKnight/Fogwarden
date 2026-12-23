@@ -1,6 +1,7 @@
 import { produce } from 'immer';
 import { describe, expect, it } from 'vitest';
 import { createCreature, createEncounter, createMap, type Combatant, type Encounter } from '@/core/model';
+import { squareKey } from '@/core/rules/movement';
 import {
   addParty,
   applyDamage,
@@ -8,8 +9,9 @@ import {
   createPc,
   describeAttack,
   currentCombatant,
-  movedThisTurnFt,
+  movedThisTurn,
   grantTempHp,
+  identicalGroups,
   nextTurn,
   orderByInitiative,
   previousTurn,
@@ -72,28 +74,25 @@ describe('hit points', () => {
 });
 
 describe('spawning', () => {
-  it('numbers monsters with a random free two-digit number', () => {
-    const rng = seeded(3);
-    expect(uniqueName('Goblin', [], true, rng)).toMatch(/^Goblin \d\d$/);
-    expect(uniqueName('Mira', [], false, rng)).toBe('Mira');
-    expect(uniqueName('Mira', ['Mira'], false, rng)).toMatch(/^Mira \d\d$/);
-    const allButOne = Array.from({ length: 100 }, (_, n) => `Goblin ${String(n).padStart(2, '0')}`).filter(
-      (name) => name !== 'Goblin 42',
-    );
-    expect(uniqueName('Goblin', allButOne, true, rng)).toBe('Goblin 42');
-    expect(uniqueName('Goblin', [...allButOne, 'Goblin 42', 'Goblin 100'], true, rng)).toBe('Goblin 101');
+  it('numbers monsters with the lowest free number', () => {
+    expect(uniqueName('Goblin', [])).toBe('Goblin 1');
+    expect(uniqueName('Goblin', ['Goblin 1', 'Goblin 2'])).toBe('Goblin 3');
+    expect(uniqueName('Goblin', ['Goblin 1', 'Goblin 3'])).toBe('Goblin 2');
+    expect(uniqueName('Goblin', ['Goblin', 'Hobgoblin 1'])).toBe('Goblin 1');
   });
 
-  it('gives every spawned goblin a unique name', () => {
+  it('keeps player names plain while free', () => {
+    expect(uniqueName('Mira', [], false)).toBe('Mira');
+    expect(uniqueName('Mira', ['Mira'], false)).toBe('Mira 2');
+    expect(uniqueName('Mira', ['Mira', 'Mira 2'], false)).toBe('Mira 3');
+  });
+
+  it('gives spawned goblins the numbers 1 to n', () => {
     const names: string[] = [];
-    const rng = seeded(9);
     for (let i = 0; i < 30; i++) {
-      names.push(
-        spawnCombatant(goblin(), goblinRef, { hpMode: 'average', side: 'enemy', takenNames: names, rng }).name,
-      );
+      names.push(spawnCombatant(goblin(), goblinRef, { hpMode: 'average', side: 'enemy', takenNames: names }).name);
     }
-    expect(new Set(names).size).toBe(30);
-    expect(names.every((n) => /^Goblin \d\d$/.test(n))).toBe(true);
+    expect(names).toEqual(Array.from({ length: 30 }, (_, n) => `Goblin ${n + 1}`));
   });
 
   it('uses the average or rolls within the formula bounds', () => {
@@ -137,7 +136,7 @@ describe('spawning', () => {
     ];
     // A hand-entered Brom is no party member, so the party's Brom joins too.
     const encounter = encounterWith(['Brom']);
-    expect(addParty(encounter, party.slice(0, 1))).toEqual([expect.stringMatching(/^Brom \d\d$/)]);
+    expect(addParty(encounter, party.slice(0, 1))).toEqual(['Brom 2']);
     expect(addParty(encounter, party)).toEqual(['Ivy']);
     expect(addParty(encounter, party)).toEqual([]);
     expect(encounter.combatants.slice(1)).toMatchObject([
@@ -178,6 +177,14 @@ describe('initiative order', () => {
     const sorted = produce(encounter, (d) => sortByInitiative(d, () => 10));
     expect(sorted.combatants.map((c) => c.name)).toEqual(['c', 'b', 'a']);
     expect(currentCombatant(sorted)?.name).toBe('a');
+  });
+
+  it('groups identical monsters per side and keeps player characters alone', () => {
+    const spawn = (side: 'enemy' | 'ally') =>
+      spawnCombatant(goblin(), goblinRef, { hpMode: 'average', side, takenNames: [] });
+    const [g1, g2, ally, g3] = [spawn('enemy'), spawn('enemy'), spawn('ally'), spawn('enemy')];
+    const [a, b] = [pc('a', null), pc('b', null)];
+    expect(identicalGroups([g1, a, g2, ally, b, g3])).toEqual([[g1, g2, g3], [a], [ally], [b]]);
   });
 });
 
@@ -322,18 +329,21 @@ describe('distance moved this turn', () => {
       // Three diagonal squares: 15 ft by the PHB, 20 ft with every second diagonal at 10 ft.
       d.combatants[0]!.position = at(3, 3);
     });
-    expect(movedThisTurnFt(encounter, grid, '5-5-5')).toBe(15);
-    expect(movedThisTurnFt(encounter, grid, '5-10-5')).toBe(20);
+    expect(movedThisTurn(encounter, grid, '5-5-5')?.feet).toBe(15);
+    expect(movedThisTurn(encounter, grid, '5-10-5')?.feet).toBe(20);
+    // The squares the way crosses are spikes: each of the three costs double.
+    const spikes = new Set([1, 2, 3].map((s) => squareKey(s, s, grid)));
+    expect(movedThisTurn(encounter, grid, '5-5-5', spikes)).toEqual({ feet: 30, difficult: true });
     const next = produce(encounter, (d) => void nextTurn(d));
-    expect(movedThisTurnFt(next, grid, '5-5-5')).toBe(0);
+    expect(movedThisTurn(next, grid, '5-5-5')?.feet).toBe(0);
     const back = produce(next, (d) => void previousTurn(d));
-    expect(movedThisTurnFt(back, grid, '5-5-5')).toBe(0);
+    expect(movedThisTurn(back, grid, '5-5-5')?.feet).toBe(0);
   });
 
   it('is unknown before combat and for a combatant off the map', () => {
     const encounter = encounterWith(['a']);
-    expect(movedThisTurnFt(encounter, grid, '5-5-5')).toBeNull();
+    expect(movedThisTurn(encounter, grid, '5-5-5')).toBeNull();
     const started = produce(encounter, (d) => void nextTurn(d));
-    expect(movedThisTurnFt(started, grid, '5-5-5')).toBeNull();
+    expect(movedThisTurn(started, grid, '5-5-5')).toBeNull();
   });
 });

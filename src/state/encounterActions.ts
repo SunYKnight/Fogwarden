@@ -19,7 +19,7 @@ import {
 } from '@/core/model';
 import { abilityModifier, formatModifier } from '@/core/rules/abilities';
 import { rollDice, type DiceRoll, type RollMode } from '@/core/rules/dice';
-import { gridDistanceFt } from '@/core/rules/distance';
+import { moveCostFt, NO_SQUARES, type MoveCost, type SquareSet } from '@/core/rules/movement';
 
 /**
  * Pure encounter rules used inside `useEncounterStore.getState().update(recipe)`.
@@ -47,24 +47,16 @@ export function grantTempHp(hp: HitPoints, amount: number): HitPoints {
 }
 
 /**
- * `base NN` with a random free two-digit number (00-99), so players can't count a group from its numbers; past
- * 100 of one name the numbers continue at 100. `numberAlways` false keeps the plain name while it is free.
+ * `base N` with the lowest free number, so a group reads Goblin 1, Goblin 2 …; DMs who don't want players to
+ * count a group rename enemies in the player window instead. `numberAlways` false keeps the plain name while it
+ * is free and then counts from 2, the plain name being the first.
  */
-export function uniqueName(
-  base: string,
-  taken: readonly string[],
-  numberAlways = true,
-  rng: Rng = Math.random,
-): string {
+export function uniqueName(base: string, taken: readonly string[], numberAlways = true): string {
   const names = new Set(taken);
-  const free = Array.from({ length: 100 }, (_, n) => String(n).padStart(2, '0')).filter(
-    (n) => !names.has(`${base} ${n}`),
-  );
-  let next = 100;
-  while (free.length === 0 && names.has(`${base} ${next}`)) {
-    next += 1;
+  let number = numberAlways ? 1 : 2;
+  while (names.has(`${base} ${number}`)) {
+    number += 1;
   }
-  const number = free.length > 0 ? free[Math.floor(rng() * free.length)]! : String(next);
   return !numberAlways && !names.has(base) ? base : `${base} ${number}`;
 }
 
@@ -88,7 +80,7 @@ export function spawnCombatant(creature: Creature, ref: DocRef, options: SpawnOp
     id: newId(),
     creature: ref,
     // Monsters come in groups and need telling apart; player characters don't.
-    name: uniqueName(creature.name, options.takenNames, creature.kind !== 'player', options.rng),
+    name: uniqueName(creature.name, options.takenNames, creature.kind !== 'player'),
     side: options.side,
     size: creature.size,
     armorClass: creature.armorClass,
@@ -205,6 +197,27 @@ export function rollInitiative(dexScore: number, rng?: Rng): DiceRoll {
   return rollDice(`1d20${formatModifier(abilityModifier(dexScore))}`, { rng });
 }
 
+/**
+ * Groups of identical monsters (same library creature and side) that share one initiative roll, in order of
+ * first appearance; player characters and creatures without library entry stay alone.
+ */
+export function identicalGroups<C extends Combatant>(combatants: readonly C[]): C[][] {
+  const groups = new Map<string, C[]>();
+  combatants.forEach((c) => {
+    const key = c.side !== 'player' && c.creature ? `${c.creature.area}:${c.creature.id}:${c.side}` : `id:${c.id}`;
+    groups.set(key, [...(groups.get(key) ?? []), c]);
+  });
+  return [...groups.values()];
+}
+
+/**
+ * Characters whose player the DM asked to roll their own initiative and who have none yet, in turn order; an
+ * initiative the DM typed meanwhile ends the asking too.
+ */
+export function missingInitiative(encounter: Encounter): Combatant[] {
+  return encounter.combatants.filter((c) => c.initiative === null && encounter.initiativeAsked.includes(c.id));
+}
+
 /** Highest initiative first, unrolled last; ties go to the higher Dexterity, then keep their current order. */
 export function orderByInitiative<C extends Combatant>(combatants: readonly C[], dexOf: (c: C) => number): C[] {
   const rank = (c: C) => c.initiative ?? -Infinity;
@@ -291,17 +304,24 @@ export function previousTurn(encounter: Encounter): void {
 }
 
 /**
- * Grid distance in feet between where the current combatant began its turn and where it stands now; null
- * outside combat or when either place is unknown.
+ * Movement spent between where the current combatant began its turn and where it stands now, squares of
+ * `difficult` terrain on the straight way counting double; null outside combat or when either place is
+ * unknown.
  */
-export function movedThisTurnFt(encounter: Encounter, grid: Grid, rule: Settings['diagonalRule']): number | null {
+export function movedThisTurn(
+  encounter: Encounter,
+  grid: Grid,
+  rule: Settings['diagonalRule'],
+  difficult: SquareSet = NO_SQUARES,
+): MoveCost | null {
   const position = currentCombatant(encounter)?.position;
   const start = encounter.turnStart;
-  return position && start ? gridDistanceFt(start, position, grid, rule) : null;
+  return position && start ? moveCostFt(start, position, grid, rule, difficult) : null;
 }
 
-export function addLog(encounter: Encounter, kind: LogEntry['kind'], text: string): void {
-  encounter.log.push({ id: newId(), at: nowIso(), kind, text });
+/** `detail` holds the dice behind `text`; entries without it keep the old shape. */
+export function addLog(encounter: Encounter, kind: LogEntry['kind'], text: string, detail?: string): void {
+  encounter.log.push({ id: newId(), at: nowIso(), kind, text, ...(detail ? { detail } : {}) });
 }
 
 export function describeRoll(roll: DiceRoll): string {

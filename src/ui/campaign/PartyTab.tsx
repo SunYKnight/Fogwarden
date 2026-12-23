@@ -10,6 +10,7 @@ import { Button, Dialog, EmptyState, Section } from '../kit';
 import { openAuroraImport } from '../library/compendiumUi';
 import { activateOnKey } from '../library/listRow';
 import { characterSummary } from '../library/PlayerLibrary';
+import { openHandOutLinks } from '../players/HandOutLinks';
 import { DmCharacterSheet } from '../sheet/DmCharacterSheet';
 
 interface PartyTabProps {
@@ -84,7 +85,8 @@ function MemberRow({ campaignId, member, busy, onChange, onRemove }: MemberRowPr
           icon="trash"
           label="Remove from the party"
           iconOnly
-          variant="danger"
+          variant="ghost"
+          className="row-delete"
           disabled={busy}
           onClick={onRemove}
         />
@@ -170,6 +172,7 @@ export function PartyTab({ campaign, onChange }: PartyTabProps) {
       actions={
         party.length > 0 && (
           <>
+            <Button icon="qr" label="Hand out links" onClick={() => openHandOutLinks(campaign.id)} />
             <AuroraButton />
             {addButton}
           </>

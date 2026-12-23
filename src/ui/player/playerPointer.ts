@@ -13,9 +13,19 @@ const HOLD_SLOP_PX = 8;
 interface PlayerPointerState {
   /** The player's own token while they drag it; `to` is snapped. */
   drag: { combatantId: string; from: MapPoint; to: MapPoint } | null;
+  /** The ruler tool is on: presses measure instead of pinging or moving. */
+  measuring: boolean;
+  /** The ruler on this screen only; `active` while the pointer stretches it. */
+  measure: { from: MapPoint; to: MapPoint; active: boolean } | null;
 }
 
-export const usePlayerPointer = create<PlayerPointerState>(() => ({ drag: null }));
+export const usePlayerPointer = create<PlayerPointerState>(() => ({ drag: null, measuring: false, measure: null }));
+
+/** Turns the ruler tool on or off; either way the last ruler goes. */
+export function setMeasuring(measuring: boolean): void {
+  cancelHold();
+  usePlayerPointer.setState({ measuring, measure: null, drag: null });
+}
 
 let hold: { timer: number; x: number; y: number } | null = null;
 
@@ -40,10 +50,22 @@ function snapDrag(combatantId: string, point: MapPoint, from: MapPoint): MapPoin
     : null;
 }
 
+/** A press starts the ruler, dragging stretches it, and it stays after release until the next press. */
+function measurePointer(event: MapPointerEvent): void {
+  const { measure } = usePlayerPointer.getState();
+  if (event.type === 'down' && event.button === 0 && event.point) {
+    usePlayerPointer.setState({ measure: { from: event.point, to: event.point, active: true } });
+  } else if (event.type === 'move' && event.point && measure?.active) {
+    usePlayerPointer.setState({ measure: { ...measure, to: event.point } });
+  } else if (event.type === 'up' && measure?.active) {
+    usePlayerPointer.setState({ measure: { ...measure, active: false } });
+  }
+}
+
 /**
  * Map input of the player page: holding the pointer still pings the spot; while the DM allows it, the
- * player's own token is dragged and the drop is sent as a move request. `screen` is the press position in
- * screen pixels.
+ * player's own token is dragged and the drop is sent as a move request; with the ruler on, presses only
+ * measure, which stays on this screen. `screen` is the press position in screen pixels.
  */
 export function playerPointer(
   event: MapPointerEvent,
@@ -51,12 +73,14 @@ export function playerPointer(
   send: (payload: SyncPayload) => void,
 ): void {
   const { encounter } = usePlayerStore.getState();
-  const { drag } = usePlayerPointer.getState();
+  const { drag, measuring } = usePlayerPointer.getState();
   const own = encounter?.ownMoves && encounter.sheet ? encounter.sheet.id : null;
   const token = own && event.hit?.kind === 'token' && event.hit.id === own;
   const from = token ? encounter?.combatants.find((c) => c.id === own)?.position : null;
   const press = event.type === 'down' && event.button === 0 && event.point;
-  if (press && own && from) {
+  if (measuring) {
+    measurePointer(event);
+  } else if (press && own && from) {
     cancelHold();
     usePlayerPointer.setState({ drag: { combatantId: own, from, to: from } });
   } else if (press) {

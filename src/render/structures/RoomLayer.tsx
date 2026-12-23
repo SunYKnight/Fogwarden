@@ -1,11 +1,14 @@
 import { useFrame } from '@react-three/fiber';
 import { useMemo, useRef } from 'react';
-import type { Mesh, MeshStandardMaterial } from 'three';
-import type { MapPoint, Room, SideMaterial } from '@/core/model';
+import type { Mesh } from 'three';
+import type { MapPoint, MapTexture, Room } from '@/core/model';
 import { pointInPolygon } from '@/core/geometry/walls';
+import { cliffChoice, roofChoice, sideLook } from '@/core/sideLooks';
 import type { HeightField } from '@/core/terrain/heightfield';
 import { createProjectedMaterial, type ProjectionUniforms } from '../materials/projectedMaterial';
+import { useSideSurface, type SideSurface } from '../materials/sideTextures';
 import { useMapRender, type HitTag } from '../mapRenderContext';
+import { useCutaway } from '../viewOptions';
 import { useCombatantPositions, useDisposable, useLayerVisible } from './hooks';
 import { roomFloorGeometry, roomRoofGeometry } from './roomGeometry';
 
@@ -14,21 +17,13 @@ const HIDDEN_LAYER = 31;
 // Reused per frame so the inside test does not allocate.
 const cameraXz = { x: 0, y: 0 };
 
-function createRoofMaterial(uniforms: ProjectionUniforms, side: SideMaterial): MeshStandardMaterial {
-  // Untinted: the battlemap below a roof is the room's floor.
-  const material = createProjectedMaterial(uniforms, { side, sideFromSlopeDeg: 1, sideTint: 0 });
-  // Flat roofs would show the battlemap; a cosine above 1 makes every
-  // face use the roof material (createProjectedMaterial exposes it).
-  material.userData.projection.uSideCos.value = 2;
-  return material;
-}
-
 interface RoomViewProps {
   room: Room;
   terrain: HeightField;
   terrainVersion: number;
   uniforms: ProjectionUniforms;
-  cliffMaterial: SideMaterial;
+  textures: MapTexture[] | undefined;
+  cliff: SideSurface | null;
   cliffSlopeDeg: number;
   showFloor: boolean;
   showRoof: boolean;
@@ -57,12 +52,15 @@ function RoomView(props: RoomViewProps) {
     return roofGeometry?.boundingBox?.max.y ?? 0;
   }, [roofGeometry]);
   const floorMaterial = useDisposable(
-    () => createProjectedMaterial(uniforms, { side: props.cliffMaterial, sideFromSlopeDeg: props.cliffSlopeDeg }),
-    [uniforms, props.cliffMaterial, props.cliffSlopeDeg],
+    () => createProjectedMaterial(uniforms, { side: props.cliff, sideFromSlopeDeg: props.cliffSlopeDeg }),
+    [uniforms, props.cliff, props.cliffSlopeDeg],
   );
+  const roof = useSideSurface(sideLook(props.textures, roofChoice(room)));
   const roofMaterial = useDisposable(
-    () => createRoofMaterial(uniforms, room.roofMaterial),
-    [uniforms, room.roofMaterial],
+    // Every face, or flat roofs would show the battlemap. Untinted: the
+    // battlemap below a roof is the room's floor.
+    () => createProjectedMaterial(uniforms, { side: roof, sideFromSlopeDeg: 1, allFaces: true, sideTint: 0 }),
+    [uniforms, roof],
   );
 
   useFrame(({ camera }) => {
@@ -98,7 +96,10 @@ function RoomView(props: RoomViewProps) {
 export function RoomLayer() {
   const { map, terrain, settledTerrainVersion, uniforms, mode } = useMapRender();
   const showFloor = useLayerVisible('rooms');
-  const showRoof = useLayerVisible('roofs');
+  const roofLayer = useLayerVisible('roofs');
+  // The DM's cutaway opens every room at once.
+  const cutaway = useCutaway() && mode !== 'player';
+  const cliff = useSideSurface(sideLook(map.textures, cliffChoice(map)));
   const positions = useCombatantPositions();
   const tokens = useMemo<MapPoint[]>(() => Object.values(positions), [positions]);
   return (
@@ -110,10 +111,11 @@ export function RoomLayer() {
           terrain={terrain}
           terrainVersion={settledTerrainVersion}
           uniforms={uniforms}
-          cliffMaterial={map.terrain.cliffMaterial}
+          textures={map.textures}
+          cliff={cliff}
           cliffSlopeDeg={map.terrain.cliffSlopeDeg}
           showFloor={showFloor}
-          showRoof={showRoof}
+          showRoof={roofLayer && !cutaway}
           peel={mode !== 'editor'}
           occupied={tokens.some((t) => pointInPolygon(t, room.polygon))}
         />

@@ -248,9 +248,10 @@ Screens follow the DM's order: set up once → prepare a session → at the tabl
   once per step), layers a button on the canvas, light rings only in step 4 or for the selected light; Map settings
   has Map · Grid · Lighting & ground tabs; Export is in the header's ⋯ menu.
 - **Compendium:** the primary New … button per tab with the imports beside it (Creatures: Import ▾ with everything
-  from the D&D 5e API, stat block, Aurora characters and pictures; Items and Spells: Import from the D&D 5e API with
-  Aurora in the arrow menu), filters behind a Filters button with removable chips. Empty libraries offer the D&D 5e
-  API import.
+  from the D&D 5e API, stat block, Aurora characters and pictures; Items and Spells: New item / New spell, then
+  Import from the D&D 5e API with Aurora in the arrow menu), filters behind a Filters button with removable chips.
+  Items and spells edit in a dialog with a live preview. Empty libraries offer the D&D 5e API import. Row deletes
+  in lists are quiet icons that turn red on hover; only a page's own Delete is red.
 - **Play** follows the combat state (Set up · Combat · Wrap up). Turn buttons (Previous / Next turn, before combat
   Roll initiative / Start combat) sit at the top of the initiative list. One **creature dock** under the map shows
   the selected creature (during combat otherwise the current one): HP, AC, Damage / Heal / Temp and conditions on

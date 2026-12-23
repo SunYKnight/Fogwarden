@@ -4,24 +4,24 @@ import { useFogViewStore } from '@/render/fog/fogViewStore';
 import { useAppStore } from '@/state/appStore';
 import { currentCombatant } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
+import { SessionGuide } from '../home/SessionGuide';
 import { Button, EmptyState, openContextMenu, PageHeader, useShortcuts } from '../kit';
+import { isLayerOpen } from '../kit/layers';
 import { AddCombatantsDialog } from './AddCombatants';
 import { ChangeMapDialog } from './ChangeMapDialog';
-import { removeFromMap, stepTurn } from './combatantCommands';
+import { changeHpOfAll, removeFromMap, stepTurn } from './combatantCommands';
+import { COMBAT_PHASES, useCombatPhase, type CombatPhase } from './combatPhase';
 import { ConcentrationDialog } from './ConcentrationDialog';
 import { CreatureDock } from './CreatureDock';
 import { DifficultyBadge } from './EncounterDifficulty';
-import { cancelInteraction, chooseTool, useEncounterUi } from './encounterUiStore';
+import { activeGroup, cancelInteraction, chooseTool, useEncounterUi, type HpChange } from './encounterUiStore';
 import { EndCombatDialog } from './EndCombatDialog';
 import { HpPromptDialog } from './HpPromptDialog';
 import { InitiativeStrip } from './InitiativeStrip';
 import { Inspector } from './Inspector';
 import { PlayViewport } from './PlayViewport';
 import { reloadActiveEncounter, useEncounterLoadFailure } from './useActiveEncounter';
-
-type CombatStep = 'setup' | 'combat' | 'wrapup';
-
-const COMBAT_STEPS: Record<CombatStep, string> = { setup: 'Set up', combat: 'Combat', wrapup: 'Wrap up' };
+import { setViewAs, viewingAs } from './viewAs';
 
 function historyStep(direction: 'undo' | 'redo'): void {
   const store = useEncounterStore.getState();
@@ -29,14 +29,20 @@ function historyStep(direction: 'undo' | 'redo'): void {
   if (label) useAppStore.getState().notify(`${direction === 'undo' ? 'Undone' : 'Redone'}: ${label}`, 'info');
 }
 
-/** Esc: cancel what is in progress, then stop the fog brush, then deselect, then back to Select. */
+/**
+ * Esc: cancel what is in progress, then back to the DM view, then stop the fog brush, then deselect, then back
+ * to Select.
+ */
 function escape(): void {
   const cancelled = cancelInteraction();
   const fog = useFogViewStore.getState();
   const { selectedCombatantId, select } = useEncounterStore.getState();
-  if (!cancelled && fog.brush !== 'off') {
+  if (!cancelled && viewingAs()) {
+    setViewAs(null);
+  } else if (!cancelled && fog.brush !== 'off') {
     fog.setBrush('off');
   } else if (!cancelled && selectedCombatantId) {
+    useEncounterUi.setState({ groupIds: [] });
     select(null);
   } else if (!cancelled) {
     chooseTool('select');
@@ -58,7 +64,7 @@ function usePlayShortcuts(): void {
     { keys: 'Ctrl+Z', label: 'Undo', run: () => historyStep('undo') },
     { keys: 'Ctrl+Y', label: 'Redo', run: () => historyStep('redo') },
     { keys: 'Ctrl+Shift+Z', label: 'Redo', run: () => historyStep('redo') },
-    { keys: 'Escape', label: 'Cancel, stop brush, deselect, back to Select', run: escape },
+    { keys: 'Escape', label: 'Cancel, back to DM view, stop brush, deselect, back to Select', run: escape },
     { keys: 'S', label: 'Select tool', run: () => chooseTool('select') },
     { keys: 'M', label: 'Measure tool', run: () => chooseTool('measure') },
     {
@@ -71,13 +77,62 @@ function usePlayShortcuts(): void {
   ]);
 }
 
+/** Digits typed for the selected creature or group; a few suffice for any hit point amount. */
+const QUICK_DIGITS = /^[0-9]$/;
+const QUICK_MAX_LENGTH = 4;
+const TEXT_FIELDS = 'input, textarea, select';
+
+/**
+ * Typed damage: with a creature (or a Shift+click group) selected, digits collect an amount; Enter or -
+ * damages, + heals, Backspace corrects and Esc drops it. Listening in the capture phase puts it ahead of the
+ * page shortcuts, so Backspace and Esc act on the amount while one is typed.
+ */
+function useQuickHp(): void {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const { quickAmount, groupIds } = useEncounterUi.getState();
+      const { selectedCombatantId } = useEncounterStore.getState();
+      const group = activeGroup(groupIds, selectedCombatantId);
+      const ids = group.length > 0 ? [...group] : selectedCombatantId ? [selectedCombatantId] : [];
+      const { target } = event;
+      const typing = target instanceof HTMLElement && (target.isContentEditable || target.matches(TEXT_FIELDS));
+      const modified = event.ctrlKey || event.metaKey || event.altKey;
+      const free = ids.length > 0 && !typing && !modified && !isLayerOpen();
+      const pending = free && quickAmount !== '';
+      let next: string | null = null;
+      let change: HpChange | null = null;
+      if (free && QUICK_DIGITS.test(event.key) && quickAmount.length < QUICK_MAX_LENGTH) {
+        next = quickAmount + event.key;
+      } else if (pending && event.key === 'Backspace') {
+        next = quickAmount.slice(0, -1);
+      } else if (pending && event.key === 'Escape') {
+        next = '';
+      } else if (pending && (event.key === 'Enter' || event.key === '-')) {
+        change = 'damage';
+        next = '';
+      } else if (pending && event.key === '+') {
+        change = 'heal';
+        next = '';
+      }
+      if (next !== null) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (change && Number(quickAmount) > 0) changeHpOfAll(ids, change, Number(quickAmount));
+        useEncounterUi.setState({ quickAmount: next });
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+}
+
 /** Where the fight stands: set up, combat or wrap up, the current one marked. */
-function CombatStepper({ step }: { step: CombatStep }) {
+function CombatStepper({ step }: { step: CombatPhase }) {
   return (
     <ol className="combat-stepper" aria-label="Combat steps">
-      {(Object.keys(COMBAT_STEPS) as CombatStep[]).map((s) => (
+      {(Object.keys(COMBAT_PHASES) as CombatPhase[]).map((s) => (
         <li key={s} className={s === step ? 'current' : ''} aria-current={s === step ? 'step' : undefined}>
-          {COMBAT_STEPS[s]}
+          {COMBAT_PHASES[s]}
         </li>
       ))}
     </ol>
@@ -88,10 +143,9 @@ function PlayHeader({ encounter, campaignName }: { encounter: Encounter; campaig
   const dirty = useEncounterStore((s) => s.revision !== s.savedRevision);
   const canUndo = useEncounterStore((s) => s.canUndo);
   const canRedo = useEncounterStore((s) => s.canRedo);
-  const endCombatOpen = useEncounterUi((s) => s.endCombatOpen);
   const current = currentCombatant(encounter);
   const started = encounter.round > 0;
-  const step: CombatStep = endCombatOpen ? 'wrapup' : started ? 'combat' : 'setup';
+  const step = useCombatPhase(encounter);
   const turn = current ? `Round ${encounter.round} · ${current.name}` : 'Combat not started';
   return (
     <PageHeader
@@ -157,6 +211,7 @@ function PlayLayout({ campaignName }: { campaignName: string }) {
   const endCombatOpen = useEncounterUi((s) => s.endCombatOpen);
   const mapDialogOpen = useEncounterUi((s) => s.mapDialogOpen);
   usePlayShortcuts();
+  useQuickHp();
   return (
     encounter && (
       <div className="page-frame">
@@ -166,7 +221,7 @@ function PlayLayout({ campaignName }: { campaignName: string }) {
           {map && terrain ? (
             <PlayViewport map={map} terrain={terrain} />
           ) : (
-            <div className="play-viewport waiting">
+            <div className="play-viewport waiting" data-guide="map">
               <EmptyState
                 icon="map"
                 title="No map for this encounter."
@@ -190,6 +245,7 @@ function PlayLayout({ campaignName }: { campaignName: string }) {
         {endCombatOpen && <EndCombatDialog encounter={encounter} />}
         {mapDialogOpen && <ChangeMapDialog />}
         <ConcentrationDialog />
+        <SessionGuide encounter={encounter} />
       </div>
     )
   );
@@ -213,11 +269,20 @@ export function EncounterPage({ campaignId, encounterId }: { campaignId: string;
       .catch(reportError);
   }, [campaignId, repository, reportError]);
 
-  // Pointer modes and dialogs belong to this page, the encounter does not.
+  // Pointer modes, dialogs and the viewed player belong to this page, the encounter does not.
   useEffect(
     () => () => {
       cancelInteraction();
-      useEncounterUi.setState({ addDialogOpen: false, hpPrompt: null, endCombatOpen: false, mapDialogOpen: false });
+      setViewAs(null);
+      useEncounterUi.setState({
+        addDialogOpen: false,
+        hpPrompt: null,
+        endCombatOpen: false,
+        mapDialogOpen: false,
+        attackResult: null,
+        groupIds: [],
+        quickAmount: '',
+      });
     },
     [],
   );

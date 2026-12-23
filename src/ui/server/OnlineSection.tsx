@@ -5,11 +5,10 @@ import type { RemoteSettings } from '@/core/model';
 import { countOf } from '@/core/plural';
 import { useAppStore } from '@/state/appStore';
 import { useRelayStore, type RelayLink } from '@/state/relayStore';
-import { RELAY_LINK_PARAM } from '@/sync/relayApi';
 import { testRelay } from '@/sync/relayClient';
 import { NumberField, TextField } from '../components/fields';
 import { Button, Dialog, Section, type ButtonVariant } from '../kit';
-import { PlayerLinks } from '../shell/PlayerLinks';
+import { openHandOutLinks } from '../players/HandOutLinks';
 import { DeployDialog } from './DeployDialog';
 import { saveRemote, type ServerSetup } from './remoteSettings';
 
@@ -171,7 +170,11 @@ export function OnlineSection({ remote }: { remote: RemoteSettings }) {
         {link === 'online' && ` · ${countOf(players, 'player')}`}
       </p>
       {lastError && <p className="error-text small">{lastError}</p>}
-      {baseUrl && <PlayerLinks linkOf={(token) => `${baseUrl}/?${RELAY_LINK_PARAM}=${token}`} />}
+      {baseUrl && (
+        <div className="row">
+          <Button icon="qr" label="Hand out links" variant="primary" onClick={() => openHandOutLinks()} />
+        </div>
+      )}
       {settingUp && <ServerSetupDialog remote={remote} onClose={() => setSettingUp(false)} />}
     </Section>
   );

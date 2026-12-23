@@ -19,6 +19,7 @@ import { startAtmospherePublisher } from '@/sync/atmospherePublisher';
 import { startDmMirrorPublisher, startRemoteDm, useRemoteDmStore } from '@/sync/dmMirror';
 import { startDmPublisher } from '@/sync/dmPublisher';
 import { startFogTracker } from '@/sync/fogTracker';
+import { startLinkServers } from '@/sync/linkCards';
 import { flushPartySessions, startPartySessions } from '@/sync/partySession';
 import { createLocalTransport, LocalViewTransport } from '@/sync/transports';
 import { startViewLinks, useViewLinksStore } from '@/sync/views';
@@ -36,6 +37,8 @@ import { CompendiumPage } from './pages/CompendiumPage';
 import { MapsPage } from './pages/MapsPage';
 import { PlayPage } from './pages/PlayPage';
 import { refreshPlayerWindowState, usePlayerWindowStore } from './playerWindow';
+import { HandOutLinksHost } from './players/HandOutLinks';
+import { startRequestNotices } from './players/requestNotices';
 import { SettingsPage } from './settings/SettingsPage';
 import { CommandPalette } from './shell/CommandPalette';
 import { NavRail } from './shell/NavRail';
@@ -57,7 +60,7 @@ function Page({ route }: { route: Route }) {
       page = <CompendiumPage tab={route.tab} entryId={route.entryId} />;
       break;
     case 'campaigns':
-      page = <CampaignsPage campaignId={route.campaignId} />;
+      page = <CampaignsPage campaignId={route.campaignId} tab={route.tab} />;
       break;
     case 'play':
       page = <PlayPage />;
@@ -123,6 +126,7 @@ function DesktopServices() {
   useActiveEncounter();
   useEffect(() => startFogTracker(), []);
   useEffect(() => startViewLinks(), []);
+  useEffect(() => startLinkServers(), []);
   useEffect(() => startPlayerUploads(), []);
   useEffect(() => startCalendarSync(), []);
   useEffect(() => startJournalRecorder(), []);
@@ -176,6 +180,9 @@ export function DmApp() {
     };
   }, [reportError]);
 
+  // Both kinds of DM app: a remote DM gets the requests through the mirror.
+  useEffect(() => startRequestNotices(), []);
+
   useEffect(() => {
     let stopListening: () => void;
     if (isTauri()) {
@@ -210,6 +217,7 @@ export function DmApp() {
         <ConfirmHost />
         <CompendiumDialogHost />
         <NewMapWizardHost />
+        <HandOutLinksHost />
         <CommandPalette />
       </ErrorBoundary>
       <ContextMenuHost />

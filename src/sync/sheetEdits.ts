@@ -5,14 +5,15 @@ import {
   type Combatant,
   type Creature,
   type Encounter,
+  type PlayerChange,
   type PlayerFeatures,
   type PlayerSheetOverlay,
-  type SheetEdit,
+  type SheetEditMode,
 } from '@/core/model';
 import { sheetFromCreature } from '@/core/rules/characterSheet';
 import { creatureResources } from '@/core/rules/resources';
 import { useAppStore } from '@/state/appStore';
-import { settleHpChange } from '@/state/combatRules';
+import { setCondition, settleHpChange } from '@/state/combatRules';
 import { addLog } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
 import { useLibraryStore } from '@/state/libraryStore';
@@ -20,7 +21,7 @@ import { findCreature } from '@/ui/encounter/creatureLookup';
 import { queueConcentrationChecks } from '@/ui/encounter/encounterUiStore';
 import { queueSheetEdit, sendPlayerNotice, storePlayerSheet, takeSheetEdit, usePlayerDataStore } from './playerData';
 import { ownCharacter } from './playerFilter';
-import type { CharacterDetails, PlayerRequest, SyncPayload } from './protocol';
+import type { CharacterDetails, SyncPayload } from './protocol';
 import { useViewLinksStore } from './views';
 
 /** Temporary hit points beyond any spell or feature; a typo should not stick. */
@@ -42,7 +43,16 @@ export interface SheetEditContext {
 
 export type SheetEditCheck = { combatant: Combatant; text: string; before: string } | { refused: string };
 
-type SheetEditRequest = Extract<PlayerRequest, { type: 'sheetEdit' }>;
+/** A sheet edit or own condition a player asks for, as `sheetEdit` and `selfEffect` requests name it. */
+export interface PlayerChangeRequest {
+  combatantId: string;
+  edit: PlayerChange;
+}
+
+/** The campaign switch that rules `edit`: sheet edits, or conditions and concentration. */
+export function changeMode(features: PlayerFeatures, edit: PlayerChange): SheetEditMode {
+  return edit.field === 'condition' || edit.field === 'concentration' ? features.selfEffects : features.sheetEdits;
+}
 
 /** The library sheet with the player's changes; an item change counts only while the item keeps its name. */
 export function applySheetOverlay(sheet: CharacterSheet, overlay: PlayerSheetOverlay): CharacterSheet {
@@ -80,7 +90,7 @@ function inventoryRefusal(ctx: SheetEditContext): string | null {
         : null;
 }
 
-function checkField(ctx: SheetEditContext, c: Combatant, edit: SheetEdit): FieldCheck {
+function checkField(ctx: SheetEditContext, c: Combatant, edit: PlayerChange): FieldCheck {
   const sheet = ctx.sheet && ctx.overlay ? applySheetOverlay(ctx.sheet, ctx.overlay) : null;
   const item = 'index' in edit ? sheet?.inventory[edit.index] : undefined;
   let check: FieldCheck;
@@ -170,19 +180,43 @@ function checkField(ctx: SheetEditContext, c: Combatant, edit: SheetEdit): Field
       };
       break;
     }
+    case 'condition': {
+      const on = c.conditions.includes(edit.condition);
+      check = {
+        before: on,
+        after: edit.value,
+        refused: null,
+        change: edit.value ? edit.condition : `no longer ${edit.condition}`,
+      };
+      break;
+    }
+    case 'concentration': {
+      const spell = edit.spell.trim();
+      check = {
+        before: c.concentrating,
+        after: edit.value,
+        refused: edit.value && c.hp.current <= 0 ? 'nobody concentrates at 0 HP' : null,
+        change: !edit.value ? 'no longer concentrating' : spell === '' ? 'concentrating' : `concentrating on ${spell}`,
+      };
+      break;
+    }
   }
   return check;
 }
 
 /**
- * A player's sheet edit, checked like a DM edit: only while the campaign allows sheet edits, only the view's
- * own character in the open encounter, each value inside its rule range. `before` is the current value, so an
- * edit accepted later can tell whether the DM changed the value meanwhile.
+ * A player's sheet edit or own condition, checked like a DM edit: only while the campaign's switch for it is on,
+ * only the view's own character in the open encounter, each value inside its rule range. `before` is the current
+ * value, so a change accepted later can tell whether the DM changed the value meanwhile.
  */
-export function checkSheetEdit(ctx: SheetEditContext, view: string, request: SheetEditRequest): SheetEditCheck {
+export function checkSheetEdit(ctx: SheetEditContext, view: string, request: PlayerChangeRequest): SheetEditCheck {
   const own = ownCharacter(ctx.encounter, view);
+  const selfEffect = request.edit.field === 'condition' || request.edit.field === 'concentration';
   const refusals: [boolean, string][] = [
-    [ctx.features.sheetEdits === 'off', 'players may not change their sheets'],
+    [
+      changeMode(ctx.features, request.edit) === 'off',
+      selfEffect ? 'players may not set their own conditions' : 'players may not change their sheets',
+    ],
     [request.combatantId !== view, 'that sheet belongs to another view'],
     [!own, 'the character is not in this encounter'],
   ];
@@ -202,7 +236,7 @@ export function checkSheetEdit(ctx: SheetEditContext, view: string, request: She
 }
 
 /** The player's stored changes after `edit`; null for values the encounter holds. */
-export function overlayAfter(ctx: SheetEditContext, edit: SheetEdit): PlayerSheetOverlay | null {
+export function overlayAfter(ctx: SheetEditContext, edit: PlayerChange): PlayerSheetOverlay | null {
   const overlay = ctx.overlay;
   const sheet = ctx.sheet && overlay ? applySheetOverlay(ctx.sheet, overlay) : null;
   let next: PlayerSheetOverlay | null | undefined = null;
@@ -240,7 +274,7 @@ function applySheetEdit(
   ctx: SheetEditContext,
   view: string,
   check: Exclude<SheetEditCheck, { refused: string }>,
-  edit: SheetEdit,
+  edit: PlayerChange,
 ) {
   const { update } = useEncounterStore.getState();
   const campaignId = useViewLinksStore.getState().campaignId;
@@ -265,6 +299,10 @@ function applySheetEdit(
         c.resources.slotsUsed[String(edit.level)] = edit.value;
       } else if (edit.field === 'deathSaves') {
         c.deathSaves = { successes: edit.successes, failures: edit.failures };
+      } else if (edit.field === 'condition') {
+        setCondition(c, edit.condition, edit.value);
+      } else if (edit.field === 'concentration') {
+        c.concentrating = edit.value;
       }
     }, check.text);
     queueConcentrationChecks(owed);
@@ -272,14 +310,18 @@ function applySheetEdit(
 }
 
 /**
- * A player's sheet edit: refused with a notice, applied at once, or queued for the DM in 'approve' mode (a
- * newer edit of the same value replaces the queued one; the queue is kept in the player's folder). Asking in
- * 'approve' mode for the value the character already has takes back the queued edit of that value.
+ * A player's sheet edit or own condition: refused with a notice, applied at once, or queued for the DM in
+ * 'approve' mode (a newer change of the same value replaces the queued one; the queue is kept in the player's
+ * folder). Asking in 'approve' mode for the value the character already has takes back the queued change.
  */
-export function handleSheetEdit(view: string, request: SheetEditRequest, reply: (payload: SyncPayload) => void): void {
+export function handleSheetEdit(
+  view: string,
+  request: PlayerChangeRequest,
+  reply: (payload: SyncPayload) => void,
+): void {
   const ctx = sheetEditContext(view);
   const check: SheetEditCheck = ctx ? checkSheetEdit(ctx, view, request) : { refused: 'no encounter is open' };
-  const approve = ctx?.features.sheetEdits === 'approve';
+  const approve = ctx !== null && changeMode(ctx.features, request.edit) === 'approve';
   const target = sheetEditTarget(request.edit);
   const withdrawn =
     approve && 'refused' in check && check.refused === UNCHANGED
@@ -289,7 +331,7 @@ export function handleSheetEdit(view: string, request: SheetEditRequest, reply: 
     takeSheetEdit(withdrawn.id);
     reply({ type: 'notice', text: `Taken back: ${withdrawn.text}`, settles: request.edit });
   } else if ('refused' in check) {
-    useAppStore.getState().notify(`A player's sheet edit was refused: ${check.refused}`, 'info');
+    useAppStore.getState().notify(`A player's change was refused: ${check.refused}`, 'info');
     reply({ type: 'notice', text: `Not changed: ${check.refused}`, settles: request.edit });
   } else if (ctx && approve) {
     // Switches other than 'off' come only from a linked campaign.
@@ -307,10 +349,11 @@ export function acceptSheetEdit(id: string): void {
   if (pending) {
     const { view, edit } = pending;
     const ctx = sheetEditContext(view);
-    const request: SheetEditRequest = { type: 'sheetEdit', combatantId: view, edit };
-    const check: SheetEditCheck = ctx ? checkSheetEdit(ctx, view, request) : { refused: 'no encounter is open' };
+    const check: SheetEditCheck = ctx
+      ? checkSheetEdit(ctx, view, { combatantId: view, edit })
+      : { refused: 'no encounter is open' };
     if ('refused' in check) {
-      useAppStore.getState().notify(`A player's sheet edit was refused: ${check.refused}`, 'info');
+      useAppStore.getState().notify(`A player's change was refused: ${check.refused}`, 'info');
       sendPlayerNotice(view, `Not changed: ${check.refused}`, edit);
     } else if (check.before !== pending.before) {
       sendPlayerNotice(view, `Not changed, the DM changed it meanwhile: ${pending.text}`, edit);

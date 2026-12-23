@@ -1,10 +1,13 @@
+import { useState } from 'react';
 import { SENSES, SIZES, sideSchema, type Combatant, type Creature, type CreatureAction } from '@/core/model';
+import { formatCr } from '@/core/rules/abilities';
 import type { RollMode } from '@/core/rules/dice';
 import { useAppStore } from '@/state/appStore';
 import { CheckboxField, NumberField, SelectField, TextField } from '../components/fields';
 import { OptionalNumberField } from '../creature/creatureFields';
 import { StatBlock, titleCase } from '../creature/StatBlock';
-import { Button, Section } from '../kit';
+import { Button, Term } from '../kit';
+import { AreasFrom } from './AreasFrom';
 import { attackActions, attackLabel } from './attacks';
 import {
   confirmRemoveFromEncounter,
@@ -13,7 +16,7 @@ import {
   setCurrentHp,
   setHidden,
 } from './combatantCommands';
-import { CarriedLightField, DeathSaves, EffectsSection, ResourcesSection } from './CombatantRules';
+import { CarriedLightField, ConditionsSection, DeathSaves, EffectsSection, ResourcesSection } from './CombatantRules';
 import type { HeldPack } from './creatureLookup';
 import { startPlacing, useEncounterUi } from './encounterUiStore';
 
@@ -75,11 +78,14 @@ export function ActionsTab(props: { c: Combatant; creature: Creature | null; res
   );
 }
 
+/** The one place for conditions, concentration, timed effects and the areas the creature cast or threw. */
 export function EffectsTab({ c }: { c: Combatant }) {
   return (
     <div className="col">
       {c.side === 'player' && c.hp.current <= 0 && <DeathSaves c={c} />}
+      <ConditionsSection c={c} />
       <EffectsSection c={c} />
+      <AreasFrom c={c} />
     </div>
   );
 }
@@ -125,9 +131,71 @@ export function TokenTab({ c, hasMap }: { c: Combatant; hasMap: boolean }) {
   );
 }
 
-function CombatStats({ c }: { c: Combatant }) {
+/** The stat block as this combatant plays: its name, size, AC, maximum HP and senses may differ. */
+function asPlayed(c: Combatant, creature: Creature): Creature {
+  return {
+    ...creature,
+    name: c.name,
+    size: c.size,
+    armorClass: c.armorClass,
+    armorNote: c.armorClass === creature.armorClass ? creature.armorNote : '',
+    hitPoints: { ...creature.hitPoints, average: c.hp.max },
+    senses: c.senses,
+  };
+}
+
+/** What changes during play, read-only; rules words explain themselves on hover. */
+function CurrentStats({ c, creature }: { c: Combatant; creature: Creature | null }) {
+  const senses = SENSES.filter((s) => c.senses[s] !== undefined).map((s) => `${titleCase(s)} ${c.senses[s]} ft`);
   return (
-    <>
+    <div className="stats-now grow">
+      <span>
+        <Term k="ac">AC</Term> <strong>{c.armorClass}</strong>
+      </span>
+      <span>
+        <Term k="hp">HP</Term>{' '}
+        <strong>
+          {c.hp.current} of {c.hp.max}
+        </strong>
+      </span>
+      {c.hp.temp > 0 && (
+        <span>
+          <Term k="tempHp">Temp HP</Term> <strong>{c.hp.temp}</strong>
+        </span>
+      )}
+      {creature && (
+        <span>
+          <Term k="cr">CR</Term> <strong>{formatCr(creature.challenge)}</strong>
+        </span>
+      )}
+      {c.level !== null && <span>Level {c.level}</span>}
+      <span className="muted">
+        {titleCase(c.size)} · {titleCase(c.side)}
+      </span>
+      {!creature && senses.length > 0 && <span className="muted">{senses.join(', ')}</span>}
+    </div>
+  );
+}
+
+function StatsForm({ c }: { c: Combatant }) {
+  return (
+    <div className="col stats-edit">
+      <TextField
+        label="Name"
+        value={c.name}
+        onChange={(v) => patchCombatant(c.id, `Rename ${c.name}`, (d) => void (d.name = v))}
+      />
+      {c.side === 'player' && (
+        <OptionalNumberField
+          label="Level"
+          value={c.level ?? undefined}
+          onChange={(v) =>
+            patchCombatant(c.id, `Level of ${c.name}`, (d) => {
+              d.level = v === undefined ? null : Math.min(20, Math.max(1, Math.round(v)));
+            })
+          }
+        />
+      )}
       <SelectField
         label="Side"
         value={c.side}
@@ -166,7 +234,7 @@ function CombatStats({ c }: { c: Combatant }) {
           }
         />
       ))}
-    </>
+    </div>
   );
 }
 
@@ -179,33 +247,29 @@ interface StatsProps {
   attack: Attack;
 }
 
+/** Reads like a stat block with the combatant's current values; Edit opens the form. */
 export function StatsTab({ c, creature, heldPack, result, attack }: StatsProps) {
+  // Remembers whose form is open, so selecting another combatant closes it.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const editing = editingId === c.id;
   return (
     <div className="col">
-      <TextField
-        label="Name"
-        value={c.name}
-        onChange={(v) => patchCombatant(c.id, `Rename ${c.name}`, (d) => void (d.name = v))}
-      />
-      {c.side === 'player' && (
-        <OptionalNumberField
-          label="Level"
-          value={c.level ?? undefined}
-          onChange={(v) =>
-            patchCombatant(c.id, `Level of ${c.name}`, (d) => {
-              d.level = v === undefined ? null : Math.min(20, Math.max(1, Math.round(v)));
-            })
-          }
+      <div className="row stats-head">
+        <CurrentStats c={c} creature={creature} />
+        <Button
+          icon={editing ? 'check' : 'edit'}
+          label={editing ? 'Done' : 'Edit'}
+          title={editing ? 'Close the form' : 'Change name, side, size, AC, HP and senses'}
+          active={editing}
+          onClick={() => setEditingId(editing ? null : c.id)}
         />
-      )}
-      <Section title="Combat stats" collapsible defaultOpen={creature === null}>
-        <CombatStats c={c} />
-      </Section>
+      </div>
+      {editing && <StatsForm c={c} />}
       {creature && (
-        <Section title="Stat block">
+        <>
           <AttackResultLine result={result} />
-          <StatBlock creature={creature} onAttack={attack} />
-        </Section>
+          <StatBlock creature={asPlayed(c, creature)} onAttack={attack} />
+        </>
       )}
       {heldPack && (
         <div className="hint-bar" role="note">

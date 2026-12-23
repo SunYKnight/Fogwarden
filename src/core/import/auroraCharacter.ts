@@ -19,6 +19,7 @@ import {
 import { abilityModifier } from '../rules/abilities';
 import { childElements, descendants, firstChild, parseXml, textOf, type XmlElement } from '../xml';
 import type { AuroraIndex } from './aurora';
+import { auroraMulticlassOwner } from './auroraBuiltins';
 import { auroraSheet } from './auroraSheet';
 import { slug } from './ids';
 
@@ -40,7 +41,7 @@ export interface AuroraCharacter {
   portraitPng: Uint8Array | null;
 }
 
-const ABILITY_NAMES: Record<Ability, string> = {
+export const ABILITY_NAMES: Record<Ability, string> = {
   str: 'strength',
   dex: 'dexterity',
   con: 'constitution',
@@ -72,8 +73,8 @@ interface Build {
   ids: string[];
   idSet: Set<string>;
   level: number;
-  /** Lower-case class names, for `level:<class>`. */
-  classes: string[];
+  /** Levels per lower-case class name, for `level:<class>`. */
+  classLevels: Map<string, number>;
   baseScores: Record<string, number>;
   rules: Map<string, StatRule[]>;
   armorGroup: 'light' | 'medium' | 'heavy' | null;
@@ -98,11 +99,13 @@ function statRules(element: XmlElement | undefined): StatRule[] {
 }
 
 /**
- * Aurora condition expressions: `,` is and, `||` or, `!` not, parentheses group, atoms are element ids or
- * bracketed checks that `atom` decides.
+ * Aurora condition expressions: `,` is and, `||` or, `!` not, parentheses group, atoms are element ids,
+ * supports names (which may hold spaces, "Fighting Style") or bracketed checks that `atom` decides.
  */
-function evaluateCondition(expression: string, atom: (text: string) => boolean): boolean {
-  const tokens = expression.match(/\|\||[(),!]|\[[^\]]*\]|[^\s(),!|[\]]+/g) ?? [];
+export function evaluateCondition(expression: string, atom: (text: string) => boolean): boolean {
+  const tokens = (expression.match(/\|\||[(),!]|\[[^\]]*\]|[^(),!|[\]]+/g) ?? [])
+    .map((t) => t.trim())
+    .filter((t) => t !== '');
   let at = 0;
   const parseOr = (): boolean => {
     let result = parseAnd();
@@ -238,7 +241,7 @@ class StatSheet {
     if (name === 'level') {
       result = this.build.level;
     } else if (head === 'level' && tail !== undefined) {
-      result = this.build.classes.includes(tail) ? this.build.level : 0;
+      result = this.build.classLevels.get(tail) ?? 0;
     } else if (name === 'proficiency') {
       result = this.proficiency;
     } else if (name === 'speed') {
@@ -278,10 +281,26 @@ function armorGroupOf(element: XmlElement): Build['armorGroup'] {
   return found === 'light' || found === 'medium' || found === 'heavy' ? found : null;
 }
 
+/**
+ * Class element id per character level (index 0 is level 1): a level marked with a multiclass is of that
+ * class, every other level of the starting class.
+ */
+export function auroraLevelClasses(root: XmlElement, index: AuroraIndex, level: number): string[] {
+  const tree = firstChild(firstChild(root, 'build') ?? root, 'elements') ?? root;
+  const levels = childElements(tree, 'element').filter((e) => e.attributes.type === 'Level');
+  const start = descendants(tree).find((e) => e.name === 'element' && e.attributes.type === 'Class');
+  const startId = start?.attributes.registered ?? '';
+  return Array.from({ length: level }, (_, i) => {
+    const multiclass = levels[i]?.attributes.class ?? '';
+    return multiclass === '' ? startId : (auroraMulticlassOwner(index, multiclass)?.attributes.id ?? startId);
+  });
+}
+
 function readBuild(root: XmlElement, index: AuroraIndex): Build {
   const build = firstChild(root, 'build') ?? root;
   const tree = firstChild(build, 'elements') ?? build;
   const ids = chosenIds(tree);
+  const level = Math.max(1, numberOr(textOf(firstChild(firstChild(root, 'display-properties') ?? root, 'level')), 1));
   const items = equippedItems(build)
     .map((i) => index.get(i.attributes.id ?? ''))
     .filter((d): d is XmlElement => d !== undefined);
@@ -295,15 +314,18 @@ function readBuild(root: XmlElement, index: AuroraIndex): Build {
   for (const rule of [...sources, ...new Set(items)].flatMap(statRules)) {
     rules.set(rule.name, [...(rules.get(rule.name) ?? []), rule]);
   }
-  const classIds = descendants(tree)
-    .filter((e) => e.name === 'element' && (e.attributes.type === 'Class' || e.attributes.type === 'Multiclass'))
-    .map((e) => e.attributes.registered ?? '');
+  const classLevels = new Map<string, number>();
+  for (const id of auroraLevelClasses(root, index, level)) {
+    const name = (index.get(id)?.attributes.name ?? '').toLowerCase();
+    classLevels.set(name, (classLevels.get(name) ?? 0) + 1);
+  }
+  classLevels.delete('');
   const scores = childElements(firstChild(build, 'abilities') ?? build);
   return {
     ids,
     idSet: new Set(ids),
-    level: Math.max(1, numberOr(textOf(firstChild(firstChild(root, 'display-properties') ?? root, 'level')), 1)),
-    classes: classIds.map((id) => (index.get(id)?.attributes.name ?? '').toLowerCase()).filter((n) => n !== ''),
+    level,
+    classLevels,
     baseScores: Object.fromEntries(scores.map((s) => [s.name, numberOr(textOf(s), 10)])),
     rules,
     armorGroup: armor,
@@ -322,26 +344,46 @@ function armorClass(sheet: StatSheet, build: Build): number {
   return calculated + sheet.sum('ac:shield') + sheet.sum('ac:misc');
 }
 
-/** Hit points: the first level's die in full, then average (Aurora option) or Aurora's stored rolls. */
+/**
+ * Hit points: the starting class's first die in full, then average (Aurora option) or Aurora's stored rolls,
+ * which each class keeps on the level element it starts on, one per level of that class.
+ */
 function hitPoints(sheet: StatSheet, build: Build, root: XmlElement, index: AuroraIndex): number {
   const tree = firstChild(firstChild(root, 'build') ?? root, 'elements') ?? root;
   const levels = childElements(tree, 'element').filter((e) => e.attributes.type === 'Level');
-  const rolls = (levels[0]?.attributes.rndhp ?? '').split(',').map((r) => Number(r));
   const average = build.idSet.has('ID_INTERNAL_OPTION_ALLOW_AVERAGE_HP');
-  let die = 8;
+  const rolls = new Map<string, number[]>();
+  const taken = new Map<string, number>();
   let total = 0;
-  for (let level = 1; level <= build.level; level++) {
-    const classElement = childElements(levels[level - 1] ?? tree, 'element').find((e) =>
-      ['Class', 'Multiclass'].includes(e.attributes.type ?? ''),
+  auroraLevelClasses(root, index, build.level).forEach((classId, i) => {
+    const rndhp = levels[i]?.attributes.rndhp;
+    if (rndhp !== undefined) {
+      rolls.set(
+        classId,
+        rndhp.split(',').map((r) => Number(r)),
+      );
+    }
+    const classLevel = (taken.get(classId) ?? 0) + 1;
+    taken.set(classId, classLevel);
+    const hd = childElements(firstChild(index.get(classId) ?? root, 'setters') ?? root).find(
+      (s) => s.attributes.name === 'hd',
     );
-    const hd = childElements(
-      firstChild(index.get(classElement?.attributes.registered ?? '') ?? tree, 'setters') ?? tree,
-    ).find((s) => s.attributes.name === 'hd');
-    die = hd ? numberOr(textOf(hd).replace(/^d/i, ''), die) : die;
-    const roll = rolls[level - 1];
-    total += level === 1 ? die : average || roll === undefined || !Number.isFinite(roll) ? die / 2 + 1 : roll;
-  }
+    const die = hd ? numberOr(textOf(hd).replace(/^d/i, ''), 8) : 8;
+    const roll = rolls.get(classId)?.[classLevel - 1];
+    total += i === 0 ? die : average || roll === undefined || !Number.isFinite(roll) ? die / 2 + 1 : roll;
+  });
   return Math.max(1, total + build.level * sheet.value('constitution:modifier') + sheet.sum('hp'));
+}
+
+/** Stat values of a character file's build, evaluated like Aurora (see `StatSheet`). */
+export interface AuroraStats {
+  readonly proficiency: number;
+  value(name: string): number;
+  sum(name: string): number;
+}
+
+export function auroraStats(root: XmlElement, index: AuroraIndex): AuroraStats {
+  return new StatSheet(readBuild(root, index));
 }
 
 function skillKey(skill: Skill): string {
@@ -469,7 +511,9 @@ export function auroraCharacter(text: string, fileName: string, index: AuroraInd
     }
   }
   if (senses.darkvision !== undefined || sheet.sum('darkvision:range') > 0) {
-    senses.darkvision = (senses.darkvision ?? 0) + sheet.sum('darkvision:range');
+    // Element files that hold the vision element give its range as the `base` group.
+    const base = Math.max(senses.darkvision ?? 0, sheet.groups('darkvision:range').get('base') ?? 0);
+    senses.darkvision = base + sheet.sum('darkvision:range', 'base');
   }
   const speeds: Creature['speeds'] = { walk: sheet.walkSpeed() };
   for (const kind of OTHER_SPEEDS) {

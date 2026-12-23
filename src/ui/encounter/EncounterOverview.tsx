@@ -1,43 +1,147 @@
-import type { Encounter } from '@/core/model';
+import type { Combatant, Encounter, LogEntry } from '@/core/model';
+import { countOf } from '@/core/plural';
+import { currentCombatant } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
 import { NotesEditor } from '../campaign/campaignUi';
-import { Section } from '../kit';
+import { Section, Term } from '../kit';
+import { lastFight, useCombatPhase, type CombatPhase } from './combatPhase';
 import { DifficultyBreakdown } from './EncounterDifficulty';
 import { HpBar } from './HpBar';
 
-/** Encounter tab: how the fight stands at a glance. */
+const select = (id: string) => useEncounterStore.getState().select(id);
+
+function PartyList({ party, summary }: { party: Combatant[]; summary: boolean }) {
+  const current = party.reduce((sum, c) => sum + Math.max(0, c.hp.current), 0);
+  const max = party.reduce((sum, c) => sum + c.hp.max, 0);
+  const down = party.filter((c) => c.hp.current <= 0).map((c) => c.name);
+  return (
+    <>
+      {party.length === 0 && <p className="muted small">No player characters yet.</p>}
+      {summary && party.length > 0 && (
+        <p className="small">
+          <Term k="hp">HP</Term> {current} of {max}
+          {down.length > 0 && <span className="overview-down"> · down: {down.join(', ')}</span>}
+        </p>
+      )}
+      {party.map((c) => (
+        <button key={c.id} type="button" className="overview-member" onClick={() => select(c.id)}>
+          <span className="overview-name">{c.name}</span>
+          <HpBar hp={c.hp} />
+          <span className="hp small">
+            {c.hp.current}/{c.hp.max}
+            {c.hp.temp > 0 && (
+              <span className="muted" title="Temporary hit points, lost first">
+                {' '}
+                +{c.hp.temp} temp
+              </span>
+            )}
+          </span>
+        </button>
+      ))}
+    </>
+  );
+}
+
+function MonsterSummary({ enemies, phase }: { enemies: Combatant[]; phase: CombatPhase }) {
+  const fallen = enemies.filter((c) => c.hp.current <= 0).map((c) => c.name);
+  const text =
+    phase === 'setup'
+      ? enemies.map((c) => c.name).join(', ')
+      : `${enemies.length - fallen.length} of ${enemies.length} remaining`;
+  return enemies.length === 0 ? (
+    <p className="muted small">No monsters yet.</p>
+  ) : (
+    <>
+      <p className="small">{text}</p>
+      {phase !== 'setup' && fallen.length > 0 && <p className="muted small">Fallen: {fallen.join(', ')}</p>}
+    </>
+  );
+}
+
+/** Round, whose turn it is and who follows. */
+function TurnSummary({ encounter }: { encounter: Encounter }) {
+  const current = currentCombatant(encounter);
+  const next = encounter.combatants[(encounter.turnIndex + 1) % Math.max(1, encounter.combatants.length)];
+  return (
+    <Section title={`Round ${encounter.round}`}>
+      {current && (
+        <button type="button" className="overview-member" onClick={() => select(current.id)}>
+          <span className="overview-name">
+            Turn: <strong>{current.name}</strong>
+          </span>
+          <HpBar hp={current.hp} />
+          <span className="hp small">
+            {current.hp.current}/{current.hp.max}
+          </span>
+        </button>
+      )}
+      {next && next !== current && <p className="muted small">Next: {next.name}</p>}
+    </Section>
+  );
+}
+
+interface ResultsProps {
+  encounter: Encounter;
+  rounds: number | null;
+  /** XP and loot lines the fight logged when it ended. */
+  spoils: readonly LogEntry[];
+}
+
+/** How the fight went: rounds, fallen monsters, characters down and the logged XP and loot. */
+function Results({ encounter, rounds, spoils }: ResultsProps) {
+  const enemies = encounter.combatants.filter((c) => c.side === 'enemy');
+  const fallen = enemies.filter((c) => c.hp.current <= 0).map((c) => c.name);
+  const down = encounter.combatants.filter((c) => c.side === 'player' && c.hp.current <= 0).map((c) => c.name);
+  return (
+    <>
+      <p className="small">
+        {rounds === null ? 'No rounds fought.' : `${countOf(rounds, 'round')} fought.`}{' '}
+        {enemies.length > 0 && `${fallen.length} of ${enemies.length} monsters defeated.`}
+      </p>
+      {fallen.length > 0 && <p className="muted small">Defeated: {fallen.join(', ')}</p>}
+      {down.length > 0 && <p className="small overview-down">Down: {down.join(', ')}</p>}
+      {spoils.map((e) => (
+        <p key={e.id} className="small">
+          {e.text}
+        </p>
+      ))}
+    </>
+  );
+}
+
+/**
+ * Encounter tab: set up shows the difficulty, combat the turn and the casualties, wrap up the results so far.
+ * An ended fight is back in set up, as the header says; its results stay as "Last fight".
+ */
 export function EncounterOverview({ encounter }: { encounter: Encounter }) {
+  const phase = useCombatPhase(encounter);
+  const fight = phase === 'setup' ? lastFight(encounter) : null;
   const party = encounter.combatants.filter((c) => c.side === 'player');
   const enemies = encounter.combatants.filter((c) => c.side === 'enemy');
-  const standing = enemies.filter((c) => c.hp.current > 0).length;
   return (
     <div className="col encounter-overview">
-      <p className="muted small">Click a token or a name to show it in the creature dock under the map.</p>
-      <Section title="Difficulty">
-        <DifficultyBreakdown combatants={encounter.combatants} />
-      </Section>
+      {phase === 'setup' && (
+        <p className="muted small">Click a token or a name to show it in the creature dock under the map.</p>
+      )}
+      {phase === 'combat' && <TurnSummary encounter={encounter} />}
+      {phase === 'wrapup' && (
+        <Section title="Results">
+          <Results encounter={encounter} rounds={encounter.round > 0 ? encounter.round : null} spoils={[]} />
+        </Section>
+      )}
+      {fight && (
+        <Section title="Last fight" collapsible>
+          <Results encounter={encounter} rounds={fight.rounds} spoils={fight.spoils} />
+        </Section>
+      )}
       <Section title="Party">
-        {party.length === 0 && <p className="muted small">No player characters yet.</p>}
-        {party.map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            className="overview-member"
-            onClick={() => useEncounterStore.getState().select(c.id)}
-          >
-            <span className="overview-name">{c.name}</span>
-            <HpBar hp={c.hp} />
-            <span className="hp small">
-              {c.hp.current}/{c.hp.max}
-              {c.hp.temp > 0 && <span className="muted">+{c.hp.temp}</span>}
-            </span>
-          </button>
-        ))}
+        <PartyList party={party} summary={phase !== 'setup'} />
       </Section>
       <Section title="Monsters">
-        <p className="small">
-          {enemies.length === 0 ? 'No monsters yet.' : `${standing} of ${enemies.length} remaining`}
-        </p>
+        <MonsterSummary enemies={enemies} phase={phase} />
+      </Section>
+      <Section key={phase} title="Difficulty" collapsible={phase !== 'setup'} defaultOpen={phase === 'setup'}>
+        <DifficultyBreakdown combatants={encounter.combatants} />
       </Section>
       <Section title="Notes">
         <NotesEditor

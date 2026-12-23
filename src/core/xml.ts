@@ -127,3 +127,34 @@ export function textOf(element: XmlElement | undefined): string {
 export function descendants(element: XmlElement): XmlElement[] {
   return childElements(element).flatMap((c) => [c, ...descendants(c)]);
 }
+
+function escapeXml(text: string, quotes: boolean): string {
+  const escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return quotes ? escaped.replace(/"/g, '&quot;') : escaped;
+}
+
+/**
+ * The element as indented XML with a declaration. Elements holding only elements put each child on its own
+ * line (whitespace-only text between them is layout and dropped); text content is written as it is.
+ */
+export function serializeXml(root: XmlElement): string {
+  const write = (element: XmlElement, indent: string): string => {
+    const attributes = Object.entries(element.attributes)
+      .map(([key, value]) => ` ${key}="${escapeXml(value, true)}"`)
+      .join('');
+    const elementsOnly = element.children.every((c) => isElement(c) || c.trim() === '');
+    const children = elementsOnly ? childElements(element) : element.children;
+    let body: string;
+    if (children.length === 0) {
+      body = ' />';
+    } else if (elementsOnly) {
+      const inner = children.map((c) => write(c as XmlElement, `${indent}\t`)).join('\n');
+      body = `>\n${inner}\n${indent}</${element.name}>`;
+    } else {
+      const inner = children.map((c) => (isElement(c) ? write(c, '') : escapeXml(c, false))).join('');
+      body = `>${inner}</${element.name}>`;
+    }
+    return `${indent}<${element.name}${attributes}${body}`;
+  };
+  return `<?xml version="1.0" encoding="utf-8"?>\n${write(root, '')}\n`;
+}

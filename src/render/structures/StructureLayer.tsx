@@ -1,19 +1,22 @@
 import { Line } from '@react-three/drei';
 import { useMemo } from 'react';
 import { BoxGeometry, Color, MeshStandardMaterial, type Material } from 'three';
-import type { Opening, OpeningState, Wall } from '@/core/model';
+import type { MapTexture, Opening, OpeningState, Wall } from '@/core/model';
 import { wallCorners, type WallCorner } from '@/core/geometry/wallOutline';
 import { wallPieces, type WallPiece } from '@/core/geometry/walls';
+import { sideLook, wallChoice } from '@/core/sideLooks';
 import type { HeightField } from '@/core/terrain/heightfield';
 import { useEncounterUi } from '@/ui/encounter/encounterUiStore';
 import { createProjectedMaterial, type ProjectionUniforms } from '../materials/projectedMaterial';
+import { useSideSurface } from '../materials/sideTextures';
 import { useMapRender, type HitTag, type RenderMode } from '../mapRenderContext';
+import { CUTAWAY_WALL_FT, useCutaway } from '../viewOptions';
 import { useOpeningStates } from '../useOpeningStates';
 import { noRaycast, useDisposable, useLayerVisible } from './hooks';
 import {
   GLASS,
   IRON,
-  openingFillSide,
+  openingFillChoice,
   openingFrame,
   WALL_SIDE_SLOPE_DEG,
   type OpeningPartMaterial,
@@ -49,23 +52,33 @@ interface OpeningFillProps {
   mode: RenderMode;
   terrain: HeightField;
   uniforms: ProjectionUniforms;
+  textures: MapTexture[] | undefined;
 }
 
 /** What fills a hole in the wall: door leaf, pane, bars or a pick box. */
-function OpeningFill({ wall, piece, opening, state, mode, terrain, uniforms }: OpeningFillProps) {
+function OpeningFill({ wall, piece, opening, state, mode, terrain, uniforms, textures }: OpeningFillProps) {
   const hovered = useEncounterUi((s) => s.hover?.kind === 'opening' && s.hover.id === opening.id);
   const secretTint = opening.secret && mode !== 'player';
-  const side = openingFillSide(opening, wall);
+  const side = useSideSurface(sideLook(textures, openingFillChoice(opening, wall)));
+  const { position, rotationY, shape } = openingFrame(wall, piece, opening, state === 'open', terrain);
+  // The leaf is a unit box: its uv spans the leaf's width and height.
+  const leaf = shape.parts.find((p) => p.material === 'fill')?.scale;
+  const leafWidthFt = leaf?.[0] ?? 1;
+  const leafHeightFt = leaf?.[1] ?? 1;
   const fill = useDisposable(() => {
-    const created = createProjectedMaterial(uniforms, { side, sideFromSlopeDeg: WALL_SIDE_SLOPE_DEG });
+    const created = createProjectedMaterial(uniforms, {
+      side,
+      sideFromSlopeDeg: WALL_SIDE_SLOPE_DEG,
+      sideTint: 0,
+      uvFt: [leafWidthFt, leafHeightFt],
+    });
     if (secretTint) {
       created.emissive.copy(SECRET_TINT);
       created.emissiveIntensity = 0.6;
     }
     return created;
-  }, [uniforms, side, secretTint]);
+  }, [uniforms, side, secretTint, leafWidthFt, leafHeightFt]);
   const materials: Record<OpeningPartMaterial, Material> = { fill, glass: GLASS, iron: IRON, hit: HIT_ONLY };
-  const { position, rotationY, shape } = openingFrame(wall, piece, opening, state === 'open', terrain);
   const hit: HitTag = { kind: 'opening', id: opening.id };
   // Local frame: x along the wall from the hinge, y up from the sill.
   const top = wall.heightFt - opening.sillFt + OUTLINE_LIFT_FT;
@@ -130,9 +143,11 @@ interface WallViewProps {
   terrain: HeightField;
   terrainVersion: number;
   uniforms: ProjectionUniforms;
+  textures: MapTexture[] | undefined;
 }
 
-function WallView({ wall, corners, openings, states, mode, terrain, terrainVersion, uniforms }: WallViewProps) {
+function WallView(props: WallViewProps) {
+  const { wall, corners, openings, states, mode, terrain, terrainVersion, uniforms, textures } = props;
   // Players see a shut secret door as plain wall.
   const solidKey = openings
     .filter((o) => mode === 'player' && o.secret && states[o.id] !== 'open')
@@ -141,13 +156,27 @@ function WallView({ wall, corners, openings, states, mode, terrain, terrainVersi
   const pieces = useMemo(() => wallPieces({ walls: [wall], openings }), [wall, openings]);
   const solid = useMemo(() => new Set(solidKey.split(',')), [solidKey]);
   const terrainKey = wall.baseFt === null ? terrainVersion : -1;
+  // The cutaway only lowers what is drawn; sight and movement keep the wall.
+  const cutaway = useCutaway() && mode !== 'player' && wall.heightFt > CUTAWAY_WALL_FT;
+  const shown = useMemo(() => (cutaway ? { ...wall, heightFt: CUTAWAY_WALL_FT } : wall), [wall, cutaway]);
   const geometry = useDisposable(
-    () => buildWallGeometry(wall, corners, pieces, solid, terrain),
-    [wall, corners, pieces, solid, terrain, terrainKey],
+    () => buildWallGeometry(shown, corners, pieces, solid, terrain),
+    [shown, corners, pieces, solid, terrain, terrainKey],
   );
+  const side = useSideSurface(sideLook(textures, wallChoice(wall)));
+  const sidesOnTop = wall.top === 'side';
   const material = useDisposable(
-    () => createProjectedMaterial(uniforms, { side: wall.material, sideFromSlopeDeg: WALL_SIDE_SLOPE_DEG }),
-    [uniforms, wall.material],
+    () =>
+      createProjectedMaterial(uniforms, {
+        side,
+        sideFromSlopeDeg: WALL_SIDE_SLOPE_DEG,
+        allFaces: sidesOnTop,
+        // Untinted: the battlemap under a wall is its drawn line.
+        sideTint: 0,
+        uvFt: [1, 1],
+        wallEdge: true,
+      }),
+    [uniforms, side, sidesOnTop],
   );
   const hit: HitTag = { kind: 'wall', id: wall.id };
   return (
@@ -158,13 +187,14 @@ function WallView({ wall, corners, openings, states, mode, terrain, terrainVersi
           ? [
               <OpeningFill
                 key={piece.opening.id}
-                wall={wall}
+                wall={shown}
                 piece={piece}
                 opening={piece.opening}
                 state={states[piece.opening.id] ?? piece.opening.state}
                 mode={mode}
                 terrain={terrain}
                 uniforms={uniforms}
+                textures={textures}
               />,
             ]
           : [],
@@ -193,6 +223,7 @@ export function StructureLayer() {
           terrain={terrain}
           terrainVersion={settledTerrainVersion}
           uniforms={uniforms}
+          textures={map.textures}
         />
       ))}
     </group>

@@ -7,7 +7,10 @@ import type * as Autosave from '@/state/autosave';
 import { addLog, createPc } from '@/state/encounterActions';
 import type { useEncounterStore } from '@/state/encounterStore';
 import { appendChat, chatLine, chatVisibleTo, DM_NAME } from './chat';
+import type * as Calls from './dmCalls';
 import type * as Mirror from './dmMirror';
+import type { useLinkServersStore } from './linkCards';
+import type * as PlayerData from './playerData';
 import type { useViewLinksStore } from './views';
 
 /** One side's own module instances: the desktop app and the remote DM run in separate windows. */
@@ -18,13 +21,16 @@ interface World {
   autosave: typeof Autosave;
   fog: typeof useFogViewStore;
   links: typeof useViewLinksStore;
+  servers: typeof useLinkServersStore;
+  playerData: typeof PlayerData;
+  calls: typeof Calls;
 }
 
 // Dynamic imports after a module reset give each side its own stores; a
 // static import would share one set between both.
 async function loadWorld(): Promise<World> {
   vi.resetModules();
-  const [mirror, store, app, autosave, fogView, repository, views] = await Promise.all([
+  const [mirror, store, app, autosave, fogView, repository, views, linkCards, playerData, calls] = await Promise.all([
     import('./dmMirror'),
     import('@/state/encounterStore'),
     import('@/state/appStore'),
@@ -32,6 +38,9 @@ async function loadWorld(): Promise<World> {
     import('@/render/fog/fogViewStore'),
     import('@/data/repository'),
     import('./views'),
+    import('./linkCards'),
+    import('./playerData'),
+    import('./dmCalls'),
   ]);
   const storage = new MemoryStorage();
   app.useAppStore.setState({ repository: new repository.Repository(storage), settings: defaultSettings() });
@@ -42,6 +51,9 @@ async function loadWorld(): Promise<World> {
     autosave,
     fog: fogView.useFogViewStore,
     links: views.useViewLinksStore,
+    servers: linkCards.useLinkServersStore,
+    playerData,
+    calls,
   };
 }
 
@@ -195,10 +207,19 @@ describe('remote DM mirror', () => {
     ];
     const features = { ...noPlayerFeatures(), chat: true };
     const tokens = { [PARTY_VIEW]: 'p'.repeat(32), [thorin]: 't'.repeat(32), elara: 'e'.repeat(32) };
-    desktop.links.setState({ views, linked: views, tokens, campaignId: 'c1', features });
+    desktop.links.setState({ views, linked: views, tokens, campaignId: 'c1', features, players: { elara: 'Ann' } });
     settle();
-    expect(laptop.links.getState()).toEqual({ views, linked: views, tokens: {}, campaignId: 'c1', features });
-    expect(delivered.some((text) => Object.values(tokens).some((token) => text.includes(token)))).toBe(false);
+    expect(laptop.links.getState()).toEqual({
+      views,
+      linked: views,
+      tokens: {},
+      campaignId: 'c1',
+      features,
+      players: { elara: 'Ann' },
+    });
+    // Hand-out links carry them on purpose (see the links frame); views never do.
+    const viewFrames = delivered.filter((text) => text.startsWith('{"type":"views"'));
+    expect(viewFrames.some((text) => Object.values(tokens).some((token) => text.includes(token)))).toBe(false);
 
     // What the laptop's chat panel does for "Send to: Elara".
     laptop.store.getState().update((d) => appendChat(d, chatLine(null, DM_NAME, 'elara', 'say', 'Psst')));
@@ -206,6 +227,49 @@ describe('remote DM mirror', () => {
     const line = encounterOf(desktop).chat.at(-1)!;
     expect(line).toMatchObject({ from: null, to: 'elara', text: 'Psst' });
     expect(views.filter((v) => chatVisibleTo(line, v.id)).map((v) => v.id)).toEqual(['elara']);
+  });
+
+  it("mirrors the requests waiting for the DM and runs the remote DM's review on the desktop", async () => {
+    const { desktop, laptop, settle } = await connected();
+    const thorin = encounterOf(desktop).combatants[0]!.id;
+    const edit = { id: 'e1', edit: { field: 'hp' as const, value: 7 }, text: 'Thorin: HP 30 → 7', before: '30' };
+    desktop.playerData.queueSheetEdit('c1', thorin, edit);
+    settle();
+    expect(laptop.playerData.usePlayerDataStore.getState().pending).toEqual([{ ...edit, view: thorin }]);
+
+    let answer: string | null | undefined;
+    void laptop.calls.callDm({ type: 'rejectEdit', id: 'e1' }).then((value) => {
+      answer = value;
+    });
+    // The desktop answers once its call has run.
+    await vi.waitFor(() => {
+      settle();
+      expect(answer).toBeNull();
+    });
+    expect(laptop.playerData.usePlayerDataStore.getState().pending).toEqual([]);
+    expect(desktop.playerData.usePlayerDataStore.getState().pending).toEqual([]);
+  });
+
+  it('fails a remote call with the error the desktop reports', async () => {
+    const { laptop, settle } = await connected();
+    let failure: unknown = null;
+    const answer = laptop.calls.callDm({ type: 'acceptUpload', id: 'gone' }).catch((error: unknown) => {
+      failure = error;
+    });
+    await vi.waitFor(() => {
+      settle();
+      expect(failure).toBeInstanceOf(Error);
+    });
+    await answer;
+    expect(failure).toEqual(new Error('This picture is no longer waiting.'));
+  });
+
+  it('gives the remote DM the link tokens and servers, so it can hand out links', async () => {
+    const { desktop, laptop, settle } = await connected();
+    const servers = { tokens: { m1: 't'.repeat(32) }, lanHosts: ['http://192.168.1.5:7878'], onlineBase: null };
+    desktop.servers.setState(servers);
+    settle();
+    expect(laptop.servers.getState()).toEqual(servers);
   });
 
   it('starts no writer as a remote DM: no encounter save, fog tracking, journal or publishing', async () => {

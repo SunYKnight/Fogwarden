@@ -46,13 +46,9 @@ export function viewName(view: string): string {
   return useViewLinksStore.getState().linked.find((v) => v.id === view)?.name ?? view;
 }
 
-/**
- * Follows the uploads waiting on the LAN server and the relay while either runs, and tells the DM about each
- * new one once per session.
- */
+/** Follows the uploads waiting on the LAN server and the relay while either runs. */
 export function startPlayerUploads(): () => void {
   const byServer: Record<UploadServer, PendingUpload[]> = { lan: [], relay: [] };
-  const announced = new Set<string>();
   const none = { source: null, stop: () => undefined };
   const watching: Record<UploadServer, { source: PlayerUploadSource | null; stop: () => void }> = {
     lan: none,
@@ -62,10 +58,6 @@ export function startPlayerUploads(): () => void {
   const update = (server: UploadServer, uploads: readonly PlayerUpload[]) => {
     byServer[server] = uploads.map((upload) => ({ ...upload, server }));
     usePlayerUploadStore.setState({ pending: [...byServer.lan, ...byServer.relay].sort((a, b) => a.at - b.at) });
-    for (const upload of uploads.filter((u) => !announced.has(u.id))) {
-      announced.add(upload.id);
-      useAppStore.getState().notify(`${viewName(upload.view)} sent a picture; review it under Players`, 'info');
-    }
   };
 
   const follow = (server: UploadServer, source: PlayerUploadSource | null) => {

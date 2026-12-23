@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { create } from 'zustand';
 import type { MusicState } from '@/core/atmosphere/playlist';
 import { base64ToBytes, bytesToBase64 } from '@/core/binary';
+import { errorMessage } from '@/core/errors';
 import { calendarSchema } from '@/core/campaign/calendar';
 import {
   assetRefSchema,
@@ -25,8 +26,13 @@ import { useCalendarStore } from '@/state/calendarStore';
 import { isTrackedPatch, onEncounterChange, setEncounterRemote, useEncounterStore } from '@/state/encounterStore';
 import { useLibraryStore } from '@/state/libraryStore';
 import { usePingStore } from '@/state/pingStore';
+import { usePlayerUploadStore, type AcceptedUpload, type PendingUpload } from '@/state/playerUploadStore';
 import { useDmCameraStore } from './cameraStore';
+import { setConnectedViews, useConnectedViewsStore } from './connectedViews';
+import { dmCallSchema, runDmCall, setDmCallRunner } from './dmCalls';
 import { useHandoutStore, type ShownHandout } from './handoutStore';
+import { useLinkServersStore, type LinkServersState } from './linkCards';
+import { usePlayerDataStore, type PendingViewEdit } from './playerData';
 import { usePlayerViewStore } from './playerViewStore';
 import { useViewLinksStore, type ViewLinksState } from './views';
 import { ReconnectingSocket } from './wsTransport';
@@ -87,6 +93,8 @@ const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('changeMap'), ref: docRefSchema.nullable() }),
   /** The remote DM wrote files; the desktop reads its library again. */
   z.object({ type: z.literal('refresh') }),
+  /** Asks the desktop to run a `DmCall`; it answers with `answer` and the same id. */
+  z.object({ type: z.literal('call'), id: z.string(), call: dmCallSchema }),
 ]);
 
 /** A remote DM's message to the desktop. */
@@ -125,7 +133,15 @@ export type MirrorFrame =
   | { type: 'session'; session: MirrorSession }
   /** Who the DM can show things to or whisper to; the desktop alone derives them (`startViewLinks`). */
   | ({ type: 'views' } & MirrorViews)
-  | { type: 'ping'; at: z.infer<typeof mapPointSchema>; by: string };
+  | { type: 'ping'; at: z.infer<typeof mapPointSchema>; by: string }
+  /** Player requests waiting for the DM, and the pictures kept this session. */
+  | { type: 'inbox'; edits: PendingViewEdit[]; uploads: PendingUpload[]; accepted: AcceptedUpload[] }
+  /** Link tokens and running servers, for handing out links. */
+  | ({ type: 'links' } & LinkServersState)
+  /** Player views with a player connected right now. */
+  | { type: 'connected'; connected: string[] }
+  /** Result of a `call`: its answer, or the error message it failed with. */
+  | { type: 'answer'; id: string; value: string | null; error: string | null };
 
 const frameSchema = z.custom<MirrorFrame>((value) => isObject(value) && typeof value.type === 'string');
 
@@ -270,14 +286,26 @@ export function startDmMirrorPublisher(channel: MirrorChannel, options: MirrorPu
     if (JSON.stringify(currentSession()) !== sessionKey) sendSession();
   };
   const sendViews = () => {
-    const { views, linked, campaignId, features } = useViewLinksStore.getState();
-    send({ type: 'views', views, linked, campaignId, features });
+    const { views, linked, campaignId, features, players } = useViewLinksStore.getState();
+    send({ type: 'views', views, linked, campaignId, features, players });
   };
+  const sendInbox = () => {
+    const { pending: uploads, accepted } = usePlayerUploadStore.getState();
+    send({ type: 'inbox', edits: usePlayerDataStore.getState().pending, uploads, accepted });
+  };
+  const sendLinks = () => {
+    const { tokens, lanHosts, onlineBase } = useLinkServersStore.getState();
+    send({ type: 'links', tokens, lanHosts, onlineBase });
+  };
+  const sendConnected = () => send({ type: 'connected', connected: useConnectedViewsStore.getState().connected });
   const sendState = () => {
     sendSnapshot(null);
     sendFog();
     sendSession();
     sendViews();
+    sendInbox();
+    sendLinks();
+    sendConnected();
   };
   // The map only when the remote DM does not hold it: maps are large.
   const sendAll = (mapKey: string | null) => {
@@ -354,6 +382,14 @@ export function startDmMirrorPublisher(channel: MirrorChannel, options: MirrorPu
       case 'refresh':
         Promise.all([useLibraryStore.getState().refreshAll(), reloadSounds()]).catch(reportError);
         break;
+      case 'call': {
+        const { id } = command;
+        runDmCall(command.call).then(
+          (value) => send({ type: 'answer', id, value, error: null }),
+          (error: unknown) => send({ type: 'answer', id, value: null, error: errorMessage(error) }),
+        );
+        break;
+      }
     }
   };
 
@@ -394,8 +430,15 @@ export function startDmMirrorPublisher(channel: MirrorChannel, options: MirrorPu
     }),
     useViewLinksStore.subscribe((state, previous) => {
       const changed = state.views !== previous.views || state.linked !== previous.linked;
-      if (changed || state.campaignId !== previous.campaignId || state.features !== previous.features) sendViews();
+      const campaign = state.campaignId !== previous.campaignId || state.players !== previous.players;
+      if (changed || campaign || state.features !== previous.features) sendViews();
     }),
+    usePlayerDataStore.subscribe((state, previous) => {
+      if (state.pending !== previous.pending) sendInbox();
+    }),
+    usePlayerUploadStore.subscribe(sendInbox),
+    useLinkServersStore.subscribe(sendLinks),
+    useConnectedViewsStore.subscribe(sendConnected),
     ...watchSession(publishSession),
   ];
 
@@ -466,6 +509,9 @@ export function startDmMirrorClient(channel: MirrorChannel, options: MirrorClien
   let applying = false;
   let sessionKey = '';
   let cancelRefresh: () => void = () => undefined;
+  let connected = false;
+  // Calls waiting for the desktop's answer, by id.
+  const calls = new Map<string, { resolve: (value: string | null) => void; reject: (error: Error) => void }>();
 
   const send = (command: MirrorCommand) => channel.send(JSON.stringify(command));
   const setSynced = (value: boolean) => {
@@ -579,8 +625,26 @@ export function startDmMirrorClient(channel: MirrorChannel, options: MirrorClien
           linked: frame.linked,
           campaignId: frame.campaignId,
           features: frame.features,
+          players: frame.players,
         });
         break;
+      case 'inbox':
+        usePlayerDataStore.setState({ pending: frame.edits });
+        usePlayerUploadStore.setState({ pending: frame.uploads, accepted: frame.accepted });
+        break;
+      case 'links':
+        useLinkServersStore.setState({ tokens: frame.tokens, lanHosts: frame.lanHosts, onlineBase: frame.onlineBase });
+        break;
+      case 'connected':
+        setConnectedViews(frame.connected);
+        break;
+      case 'answer': {
+        const call = calls.get(frame.id);
+        calls.delete(frame.id);
+        if (frame.error === null) call?.resolve(frame.value);
+        else call?.reject(new Error(frame.error));
+        break;
+      }
       case 'ping':
         applying = true;
         usePingStore.getState().add({ at: frame.at, by: frame.by, from: null });
@@ -610,12 +674,32 @@ export function startDmMirrorClient(channel: MirrorChannel, options: MirrorClien
     redo: () => send({ type: 'redo' }),
   });
 
+  setDmCallRunner((call) => {
+    if (!connected) {
+      throw new Error('Not connected to the desktop app');
+    }
+    const { promise, resolve, reject } = Promise.withResolvers<string | null>();
+    const id = `${clientId}:call:${nextId++}`;
+    calls.set(id, { resolve, reject });
+    send({ type: 'call', id, call });
+    return promise;
+  });
+
   const unsubscribers = [
     channel.onText((text) => receive(frameSchema.parse(JSON.parse(text)))),
     channel.watchConnection((open) => {
+      connected = open;
       useRemoteDmStore.setState({ connected: open });
-      if (open) hello();
-      else setSynced(false);
+      if (open) {
+        hello();
+      } else {
+        setSynced(false);
+        // Their answers would come over the closed socket: they never will.
+        for (const call of calls.values()) {
+          call.reject(new Error('Lost the connection to the desktop app'));
+        }
+        calls.clear();
+      }
     }),
     usePingStore.subscribe((state, previous) => {
       const known = new Set(previous.pings.map((p) => p.id));
@@ -635,6 +719,7 @@ export function startDmMirrorClient(channel: MirrorChannel, options: MirrorClien
 
   return () => {
     setEncounterRemote(null);
+    setDmCallRunner(null);
     clientChannel = null;
     cancelRefresh();
     for (const unsubscribe of unsubscribers) {

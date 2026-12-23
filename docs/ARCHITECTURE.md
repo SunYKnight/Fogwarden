@@ -393,12 +393,39 @@ area, root}`, `MY_CONTENT_SOURCE`, `packSource`, `writableSource`, `orderPacks`,
   everything without writing (problems per unreadable file); `runAuroraImport(plan, parts, source, repository,
 onProgress)` writes the ticked `AuroraParts` {characters, items, spells, portraits} into the pack `aurora-builder`
   (`AURORA_PACK`, license "see source books"): portraits (all with `portraits`, else only those the imported
-  characters reference), items, spells, characters with their sheets (portrait from the folder by file name, else
-  the embedded one), then deletes the files of the ticked parts the import did not write; unticked parts keep
-  their files. `auroraBooks(docs)` lists source books.
+  characters reference), items, spells, characters with their sheets and their `.dnd5e` text (`<id>.dnd5e`, read
+  back by `Repository.characterBuild` for level-ups; portrait from the folder by file name, else the embedded one),
+  then deletes the files of the ticked parts the import did not write; unticked parts keep their files.
+  `auroraBooks(docs)` lists source books. `readAuroraElements` indexes element files and adds Aurora's built-ins
+  (`addAuroraBuiltins`, `src/core/import/auroraBuiltins.ts`: `ID_INTERNAL_ASI_*`, sizes, alignments, the
+  `Improvement Option,<Class>,<level>` choices `ID_INTERNAL_CLASS_FEATURE_{ASI,FEAT}_<level>_<CLASS>`, a `Multiclass`
+  element per class `<multiclass id>` with the class's rules and setters). Characters' hit points follow each level's
+  class (`auroraLevelClasses`: a level with `class="<multiclass id>"` is of that class) with that class's die and
+  its own `rndhp` rolls; `level:<class>` counts that class's levels.
   UI: `AuroraImportDialog` (Settings > Content, Compendium > Players, campaign Party tab, Add combatants > Player
   character > From Aurora…; folder dialog starting in `Documents/5e Character Builder`, counts preview, progress,
   report).
+- Aurora character builder (`src/core/import/auroraBuilder.ts`, `auroraWriter.ts`; `src/data/auroraBuilder.ts`;
+  `src/ui/library/AuroraBuilderDialog.tsx`): a build (`AuroraBuildInput`: name, base scores, class element id per
+  level, choices, prepared spells, Aurora options, hit point rolls, equipment) expands like Aurora
+  (`expandAuroraBuild`): from the level 1 selects Race, Class (from `classes[0]`), Background, Alignment, Deity and
+  a `Multiclass (Level n)` select on the level a new class starts, each chosen element's `<rules>` apply: `grant`
+  adds its element, `select` asks for `number` elements of its `type` whose supports match (`,` and, `||` or, `!`
+  not; ids, supports names, spell level and school, `$(spellcasting:list)`/`$(spellcasting:slots)`), both from
+  their `level` of the owning class (`requirements` attributes and elements' `<requirements>` decide, with
+  `[stat:n]` checks against the stats). Options exclude elements already in the build (by name for spells, feats,
+  languages and proficiencies); ability score improvements and `allow duplicate` elements repeat. Requirements
+  depend on the build, so it walks again with the ids and `auroraStats` of the walk before until the ids settle (at
+  most 5 walks). Choice keys follow the file's nesting (`L1/Class@1#1/<feature id>/<select name>@<level>#<slot>`),
+  so `auroraBuildFromCharacter` reads Aurora's own files back to the same keys (checked on four real characters,
+  multiclass ones included: same AC, HP and scores after a rewrite). `writeAuroraCharacter` writes the `.dnd5e`:
+  display properties, abilities, the element tree (`registered` for chosen, `id` for granted elements,
+  `requiredLevel`, `number`), equipment, attacks per equipped weapon (ability by finesse/ranged, proficiency by the
+  weapon's or its category's proficiency id, `ranged:attack`/`melee:attack`), `<magic>` per spellcasting (DC and
+  attack from ability, proficiency and `spellcasting:dc`/`:attack` stats, slots from `<name>:spellcasting:slots:<n>`
+  or the multiclass table when two classes cast with slots, pact slots, cantrips, chosen, granted and prepared
+  spells) and `<sum>`; an existing file keeps its other parts. `saveAuroraCharacter` writes it into My content with
+  the stat block and sheet `auroraCharacter` computes from it, keeping the replaced creature's pictures.
 - **D&D 5e API import** (`src/core/import/dnd5eApi.ts` pure conversion, `src/data/dnd5eApiImport.ts` I/O,
   `src/ui/library/DndApiImportDialog.tsx`): lists `/api/2014/{monsters,spells,magic-items,equipment}`, fetches
   each document (4 at a time; HTTP 429 waits 1 s and retries since CORS hides `Retry-After`) and writes it into the
@@ -618,7 +645,8 @@ rows, count`, then `count` float32 heights in tiles, rows from the south edge, 8
   `AddCombatantsDialog`); `PlayViewport` (map, canvas toolbar with Select/Measure/Area/camera/Fog menu, "n not on
   map" chip that places unplaced combatants one after another, right click without drag → `openCombatantMenu`);
   `TurnBar` (attacks of the current combatant, quick damage/heal for the selection, turn buttons); `Inspector` tabs
-  Creature/Dice/Log/Areas. Commands shared by these (HP, conditions, turns, initiative, removal, End combat) are in
+  Encounter/Table/Dice/Log/Chat/Areas/Requests (the tab bar wraps to two rows in a narrow inspector). Commands
+  shared by these (HP, conditions, turns, initiative, removal, End combat) are in
   `combatantCommands.ts`; keys are registered with `useShortcuts('Play', …)`. Map interaction (token
   select/drag/place, ruler, marker placement, door toggling with Shift+click to lock) goes through
   `handleEncounterPointer` with transient state in `useEncounterUi`.
@@ -660,12 +688,15 @@ typeIconOf })`).
   combatant id, which for party members is their member id (`playerViews` uses `partyMemberId ?? id`); only that
   character's vision. View id = combatant id everywhere (fog, sheets, moves, `rebuildPlayerMessage`, `lan.rs`,
   relay), so nothing needs translating. `playerViews(encounter)` lists Party plus the encounter's player
-  characters; `useViewLinksStore` keeps them as `views` (link picker, Show, player window; also while no encounter
+  characters; `useViewLinksStore` keeps them as `views` (Show, player window; also while no encounter
   is open, so leaving Play withdraws no link) and as `linked`: those views, the open campaign's party members (id =
   member id, name = the character's name from the creature library, else the player's name; read with
   `repository.listCampaigns()` when an encounter opens or the page changes, since the campaign page saves straight
-  to the repository) and characters of the campaign's earlier encounters this session. Opening another campaign's
-  encounter drops the old campaign's views. `linkTable` and the derived tokens cover `linked`, one link token each.
+  to the repository) and characters of the campaign's earlier encounters this session; `players` maps those party
+  members to who plays them. Opening another campaign's encounter drops the old campaign's views; so does
+  `linkCampaign(id)` (Hand out links from a campaign's Party tab) while no encounter is open, which links that
+  campaign's party instead. Tokens never change by switching, so the other campaign's printed links work again once
+  its party is linked. `linkTable` and the derived tokens cover `linked`, one link token each.
   `startViewLinks()` (in `DmApp`) derives the tokens: `linkToken(secret, view, rotation)`
   is HMAC-SHA256 under `settings.playerLinks.secret` (created on first start), truncated to 128 bits; `rotateLink`
   bumps `settings.playerLinks.rotations[view]`. The servers only get the token → view table (`linkTable`), so no
@@ -774,9 +805,17 @@ typeIconOf })`).
 - DM side: `useLanStore` (`src/state/lanStore.ts`) holds the DM's `LanTransport` (a `ViewSocketTransport` that is a
   `PlayerUploadSource` through the commands), takes the player count from its status frames and pushes `linkTable`
   and `uploadViews` whenever the links or the campaign's player features change; `DmApp` adds the transport to
-  `startDmPublisher`. UI: `LanControls` (`src/ui/shell/LanControls.tsx`) in Settings > Players > LAN and in the
-  rail's Players popover (start/stop, address, `PlayerLinks`: view select, link, copy, QR code via `uqr`, New link);
-  the port is under Settings > Players > LAN > Advanced.
+  `startDmPublisher`. UI: `LanControls` (`src/ui/shell/LanControls.tsx`) in Settings > Players > LAN (start/stop,
+  _Hand out links_, `LanDmLink`: address and DM link) and `LanLine` in the rail's Players popover and the Home
+  Players card (start/stop, DM link on demand); the port is under Settings > Players > LAN > Advanced.
+- Hand out links (`src/ui/players/HandOutLinks.tsx`, `openHandOutLinks(campaignId?)`, `HandOutLinksHost` in
+  `DmApp`; opened from the Players popover, Home, Settings > Players, the Party tab): one card per linked character,
+  then the party view, each with name, player, a link with QR code (`QrCode`, `uqr`) and Copy per running server
+  (LAN address picker when the server has several, online), Connected while `useConnectedViewsStore` lists the
+  view, and New link (`rotateLink`). `buildLinkCards` (`src/sync/linkCards.ts`) builds the cards from
+  `useViewLinksStore` and `useLinkServersStore {tokens, lanHosts, onlineBase}`, which `startLinkServers()`
+  (`DesktopServices`) keeps in step with the tokens, `useLanStore` and `useRelayStore`. Print shows only the cards
+  (`@media print` with `:has(.handout-links)`), two per row, black on white, without the party card.
 - Browser client: `player.html?token=` → `src/app/player.tsx` sets `useAppStore`'s repository to a read-only
   `LanStorage` (`src/data/lanStorage.ts`, `assetUrl` → `/asset/...`) before rendering `PlayerApp`.
 
@@ -789,8 +828,8 @@ LAN players and relay all stay on the desktop.
 - Link: `settings.dmRemote {enabled, rotation}` (settings v14, off by default). While on, `useLanStore` derives the
   token `linkToken(playerLinks.secret, '@remote-dm', rotation)` and passes it as `remoteDm` to
   `lan_start`/`lan_set_links`; New link raises `rotation`, which kicks a connected remote DM with
-  `RELAY_LINK_REVOKED`. UI: DM link (on/off, copy, QR, New link) under the player links in `LanControls` while the
-  server runs; the Players card's LAN line says "Remote DM connected".
+  `RELAY_LINK_REVOKED`. UI: DM link (on/off, copy, QR, New link) in `LanDmLink` while the server runs (Settings >
+  Players > LAN, and behind the link button of `LanLine`); the LAN line says "Remote DM connected".
 - `lan.rs`: `Role::RemoteDm` is accepted from any peer (the loopback-only DM token is unchanged).
   `GET /dm.html?token=` serves `index.html` and sets `fogwarden-dm=<token>; Path=/; HttpOnly; SameSite=Strict`;
   players and the loopback DM get 403, and the DM link gets 403 on `/player.html`. Storage routes, remote DM only,
@@ -818,11 +857,15 @@ LAN players and relay all stay on the desktop.
   `patches{patches, from, to, base, canUndo, canRedo, origin}` after every `update`/`undo`/`redo`,
   `fog{fog, computeMs}` from the visibility worker,
   `session` (shown handout, turn order, camera push and pushed camera, music, interlude, campaign calendar,
-  `lastEncounter`), `views{views, linked, campaignId, features}` (the desktop's `useViewLinksStore` without the link
-  tokens, so Show and Chat offer the same audiences; on a hello and whenever it changes) and pings. The remote DM
-  sends `hello`, `update{id, encounterId, base, label, patches}`, `undo`,
-  `redo`, `session`, `ping`, `effect` (sound board), `changeMap` (Play's map dialog) and `refresh` (after its writes;
-  the desktop reloads library and sounds).
+  `lastEncounter`), `views{views, linked, campaignId, features, players}` (the desktop's `useViewLinksStore`
+  without the link tokens, so Show and Chat offer the same audiences; on a hello and whenever it changes),
+  `inbox{edits, uploads, accepted}` (`usePlayerDataStore.pending`, `usePlayerUploadStore`),
+  `links{tokens, lanHosts, onlineBase}` (`useLinkServersStore`: the remote DM is the DM's own device and may hand
+  out links), `connected{connected}` (`useConnectedViewsStore`), `answer{id, value, error}` and pings. The remote
+  DM sends
+  `hello`, `update{id, encounterId, base, label, patches}`, `undo`, `redo`, `session`, `ping`, `effect` (sound
+  board), `changeMap` (Play's map dialog), `call{id, call}` (a `DmCall`, see "Player devices"; pending calls fail
+  when the socket closes) and `refresh` (after its writes; the desktop reloads library and sounds).
 - Conflicts: `base` counts the desktop's tracked changes (patches outside `log`, `fog`, `chat`), undo, redo and
   encounter switches. The desktop applies an update through its real `update(recipe, label)` (one undo history) only
   if it is for the open encounter and has no tracked patch or the same base; log and chat lines the remote DM
@@ -887,7 +930,7 @@ setup)`, `deploy_host_key(host, port)` (`SHA256:` fingerprint, confirmed and sto
   with `certbot certonly --webroot` (webroot read from the `acme-challenge` location in `nginx -T`, deploy hook
   reloads nginx), then `nginx-manager register` + `apply` and checks `/health` over HTTPS on 127.0.0.1.
 - UI: `src/ui/server/OnlineSection.tsx` in Settings > Players (`src/ui/settings/PlayersSection.tsx`): Online (URL,
-  DM key, connect, connection test via `/health` + `/api/session`, link + QR) and _Set up a server…_ (dialog with
+  DM key, connect, connection test via `/health` + `/api/session`, _Hand out links_) and _Set up a server…_ (dialog with
   domain, email, relay port and `DeployDialog`). Settings `remote` (schema
   v5): `url`, `dmKey`, `setup`, `ssh` (no password), `knownHosts`.
 
@@ -914,11 +957,11 @@ transports' `onPlayerRequest`, tagged with the view of the link it came over.
   (`campaign.playerFeatures.sheets`, off by default), `sheet.details` adds the full sheet (`characterDetails`:
   the sheet file or `sheetFromCreature`, plus the library texts of its spells): its `content` travels only when the
   view's `revision` changes (sheet file, creature or spell library changed) and in every resend, so encounter
-  updates stay small; `usePlayerStore.details` keeps the content of the current revision. `PlayerSheetPanel`
-  (`src/ui/player/PlayerSheet.tsx`) shows it as a side panel, on screens below 700 px as a bottom sheet: the
-  Combat tab with a dice roller that checks the text like the DM before sending and, with details, the tabs of
-  `SHEET_TABS` (`src/ui/sheet/CharacterSheetTabs.tsx`: Skills · Spells · Inventory · Features · Notes; a new tab
-  adds one entry), whose save and skill rows send `roll` (`1d20±bonus`, the name as label, the chosen roll mode).
+  updates stay small; `usePlayerStore.details` keeps the content of the current revision. The Sheet tab of the
+  player panel (`PlayerSheetTab`, `src/ui/player/PlayerSheet.tsx`) shows it: the Combat part and, with details,
+  the parts of `SHEET_TABS` (`src/ui/sheet/CharacterSheetTabs.tsx`: Skills · Spells · Inventory · Features ·
+  Notes; a new tab adds one entry), whose save and skill rows send `roll` (`1d20±bonus`, the name as label, the
+  roll mode chosen there or in the Dice tab).
   The DM sees the same tabs read-only (`DmCharacterSheet`) in the campaign Party tab (book button per member) and
   Compendium > Players. In a campaign (the Party tab; in the Compendium for a member of the linked campaign's
   party) it shows the player's file: the sheet merged like the publisher's (`dmSheetDetails` →
@@ -926,9 +969,39 @@ transports' `onPlayerRequest`, tagged with the view of the link it came over.
   slots used, death saves at 0 HP, hit dice used), live from `usePlayerDataStore` or else from the file.
   `TurnBanner` shows while `activeCombatantId` is the sheet's character and vibrates phones
   (`navigator.vibrate`) once per turn.
+- Player page layout (`PlayerApp`): the map fills a `.player-stage`; a character's own view adds `PlayerPanel`
+  (`src/ui/player/PlayerPanel.tsx`), a 380 px column beside the map on laptops and a bottom sheet (75 % high)
+  below 700 px, both collapsing to their header (on laptops a card over the map's top right corner). Header:
+  portrait (the token picture), `PictureUpload` while allowed, name with hit points and AC (a chat unread count
+  while collapsed), `VolumeControl` (`src/ui/player/PlayerSound.tsx`: speaker button, slider in a `Popover`; views
+  without a panel have it bottom left) and the collapse button; below it `InitiativePrompt`
+  (`src/ui/player/actions/`, shown while the DM asks). Tabs: Sheet (with `SelfEffects` under the condition chips
+  while `selfEffects` is set),
+  Chat (while the campaign has chat or shared rolls; unread count as the tab badge) and Dice (`DiceTab` in
+  `src/ui/player/PlayerDice.tsx`: dice text, label, quick dice, roll modes, "Show everyone" while `sharedRolls`,
+  then the roll history). `usePlayerRoll` checks a roll like the DM before sending; its refusal shows under the
+  tab. `usePlayerStore.rollHistory` (`src/ui/player/rollHistory.ts`, `addSeenRoll`, newest first, 30 kept)
+  holds the `rolled` answers and the roll lines of the chat; this view's shared roll merges its answer and its
+  chat line into one entry whichever arrives first, and a resend adds nothing. `rollShown` is the newest roll
+  that arrived live; `DiceOverlay` shows its total big over the map for 1.5 s (no movement under
+  `prefers-reduced-motion`). The DM's own rolls are not marked shared in the log, so only player rolls show.
+  The status corner shows only connection problems or "Waiting for the DM to show a map"; the first map on a
+  device adds the view's name and "Hold the map to point at a spot" for 10 s once (`takeHint` and
+  `POINT_HINT_KEY` in `src/ui/player/deviceHints.ts`, kept in `localStorage`).
+- Turn order: while the DM shows it (`showTurnOrder`, in combat), `TurnOrderStrip` (`PlayerOverlays.tsx`) runs
+  across the top of the map with the current combatant highlighted: big names in the party view, a compact strip
+  scrolling sideways to the current turn in a character's view, which marks its own entry and the next one
+  (`nextUpId` in `src/ui/player/turnOrder.ts`: the shown combatant after the current one, wrapping into the next
+  round) and says "You're up next" when that is its character.
+- Ruler: the Measure button top left of the map (M toggles it, Esc puts it away; `ShortcutHost` runs in the
+  player page) sets `usePlayerPointer.measuring`; a press then starts `measure` instead of a ping or a token drag,
+  dragging stretches it and it stays until the next press. `PlayerRuler` draws `MeasureRuler`
+  (`src/render/MeasureRuler.tsx`, shared with the DM's ruler) with `measureLabel` (`src/core/rules/distance.ts`:
+  grid distance by `encounter.diagonalRule`, then the straight distance). Nothing is sent.
 - Pings: `usePingStore` (`src/state/pingStore.ts`, 3 s each) on both sides, drawn by `PingLayer`
   (`src/render/pings/`, every mode but the editor). The DM pings with Alt+click on the Play canvas; players hold the
-  map 500 ms without moving 8 px (`playerPointer`, `src/ui/player/playerPointer.ts`). The publisher sends every new
+  map 500 ms without moving 8 px (`playerPointer`, `src/ui/player/playerPointer.ts`; not while measuring). The
+  publisher sends every new
   ping to `pingAudience(at, from, views, fogOf)`: the view that pointed and every view whose fog cell there is not
   unknown (no fog: every view).
 - Own token moves: with `ownMoves` set, the player drags their token (`usePlayerPointer.drag`, ghost and distance in
@@ -942,9 +1015,9 @@ transports' `onPlayerRequest`, tagged with the view of the link it came over.
   uploads) to the audience and null to the other views; `HandoutOverlay` shows it until the player closes it, and a
   new show (new id) opens it again.
 - Picture uploads: while the campaign allows it (`campaign.playerFeatures.uploads`, off by default; switches in
-  the campaign Party tab, `PlayerFeaturesSection` with its `PLAYER_FEATURES` list in
-  `src/ui/campaign/PlayerFeatures.tsx`), a character's view gets `PlayerEncounter.uploads` and `PictureUpload`
-  (`src/ui/player/PictureUpload.tsx`, in the bottom left stack; only browser players, `uploadTo` from
+  the campaign Party tab, see Switches below), a character's view gets `PlayerEncounter.uploads` and `PictureUpload`
+  (`src/ui/player/PictureUpload.tsx`, an icon button by the portrait in the panel header, progress and answer on a
+  line below; only browser players, `uploadTo` from
   `src/app/player.tsx`) sends a picture with progress as `PUT /api/player-upload/<playerUploadName(file name)>?token=`.
   The LAN server and the relay take it only from a link whose view is in the pushed `uploadViews` (the linked
   characters while the switch is on; never the party view), by the first bytes (`sniffPicture`: PNG, JPEG,
@@ -954,25 +1027,40 @@ transports' `onPlayerRequest`, tagged with the view of the link it came over.
   id) and streamed to disk (relay: `dataDir/player-uploads/<view>/<id>` plus `<id>.json`, kept across restarts).
   Nothing reaches another player: only the DM reads or deletes uploads. DM side: `startPlayerUploads()` (`DmApp`,
   `src/state/playerUploadStore.ts`) merges the LAN server's and the relay's uploads frames into
-  `usePlayerUploadStore.pending` and notifies the DM once per new upload; `PlayerUploadsLine`
-  (`src/ui/shell/PlayerUploads.tsx`, rail Players popover) previews each from the server in the DM app only, Accept
+  `usePlayerUploadStore.pending`; the Requests tab (below) previews each through `callDm({type: 'previewUpload'})`
+  (a JPEG of at most 480 px, null when the webview cannot decode it, which blocks Accept), Accept
   (`acceptPlayerUpload`: needs the linked campaign and one of its characters, `checkPlayerUpload` compares bytes,
   size and type with the announcement, `storePlayerUpload` writes `campaigns/<id>/players/<view>/uploads/<id>.<type>`,
   then the server copy is deleted) or Reject (deleted). Accepted pictures of the session offer Portrait and Token
   (`applyPlayerPicture` → `importCreaturePicture` of the view's library character, then the creature listing
   refreshes); only then do players see it, like any token picture. Aurora `.dnd5e` files are not taken:
   `planAuroraImport` needs Aurora's element files, which only the DM's machine has.
-- Switches: `PlayerFeaturesSection` (`src/ui/campaign/PlayerFeatures.tsx`) has a checkbox per boolean of
-  `campaign.playerFeatures` (`PLAYER_FEATURES`) and a select for `sheetEdits`. The publisher sends the matching
-  flags (`uploads`, `chat`, `sharedRolls`, `notes`, `sheetEdits`) only in a character's own `PlayerEncounter`
-  (`featureFlags`); the party view gets none of them. Requests for a switched-off feature are refused by the DM
-  with an app notice and a `notice` to that view ("Not done: …").
+- Switches: `PLAYER_FEATURES` (`src/ui/campaign/playerFeatureList.ts`: key, label, one line in player terms; a
+  toggle per boolean, a mode select Never/At once/After you accept for `sheetEdits` and `selfEffects`) drives
+  `PlayerFeaturesSection` (`src/ui/campaign/PlayerFeatures.tsx`, "What players can do" on the campaign Party tab)
+  and `featureSummary` (`FeatureSummary` in `src/ui/players/`: one line for the linked campaign with Change → its
+  Party tab, in the Players popover and Settings > Players). The publisher sends the matching flags only in a
+  character's own `PlayerEncounter` (`featureFlags`); the party view gets none of them. Requests for a switched-off
+  feature are refused by the DM with an app notice and a `notice` to that view ("Not done: …").
+- Requests (`src/ui/players/RequestsPanel.tsx`): the Play Inspector's Requests tab (shown while the campaign
+  reviews something or a request waits; badge = waiting count, `useRequestCount`) lists waiting sheet and condition
+  changes and pictures oldest first, each with Accept and Reject (focused row: A, R, ↑ ↓), Accept all and Reject
+  all per kind (`runEach`, one after another; Reject all asks first), and the pictures kept this session with
+  Portrait and Token. The Play page lists them too while no encounter is open; the Players popover and Home show
+  only the count (`RequestsLine`) with Review. `startRequestNotices()` (`DmApp`, desktop and remote DM) toasts
+  once per arriving request (`requestNotice`, batched per tick). Every action is a `DmCall` (`src/sync/dmCalls.ts`:
+  accept or reject an edit or upload, apply a picture, preview, rotate a link, link a campaign); `callDm` runs it
+  here (`runDmCall`) or, on a remote DM, sends it through the mirror to the desktop, which runs it and answers.
 - Requests beyond roll, point and move: `chat` (text 1..500, to `all` or `dm`), `note` (whole text ≤ 20,000),
   `roll.share`, `sheetEdit` (own combatant id, `sheetEditSchema` in `src/core/model/character.ts`, as the queue
   file stores it: `hp`, `tempHp`, `slotsUsed` {level 1..9},
   `hitDiceUsed`, `deathSaves` {0..3, 0..3}, `itemQuantity`/`itemEquipped` {index < 1000}, `currency` {coin};
-  numbers 0..1,000,000). `rebuildPlayerMessage` and `rebuild_player_message` refuse chat, notes, rolls and sheet
-  edits from the party view and sheet edits naming another combatant; ranges and ownership are the DM's checks.
+  numbers 0..1,000,000), `selfEffect` (own combatant id, `selfEffectSchema`: `condition` {one of `CONDITIONS`,
+  value} or `concentration` {spell ≤ 40 characters, value}) and `initiative` (own combatant id only).
+  `rebuildPlayerMessage` and `rebuild_player_message` refuse chat, notes, rolls, sheet edits, own conditions and
+  initiative from the party view and any of them naming another combatant; ranges and ownership are the DM's
+  checks. `rolled` and roll chat lines carry the rolled `total`; every view's `PlayerEncounter` has the DM's
+  `diagonalRule` (sync protocol 4).
 - Chat (`src/sync/chat.ts`): lines live in `encounter.chat` (`chatLineSchema` `{id, at, from: view|null, name, to,
 kind: say|roll, text}`, at most `CHAT_MAX_LINES` 200, `appendChat` drops the oldest with one whole-field
   replace; untracked by undo like the log). `to` is `all`, `dm` (a player's whisper) or a view id (the DM's
@@ -983,15 +1071,15 @@ kind: say|roll, text}`, at most `CHAT_MAX_LINES` 200, `appendChat` drops the old
   has lines. A shared roll (`roll.share` while `sharedRolls`) adds a `roll` line to everyone besides the log.
   DM: Chat tab next to Log in the Play inspector (`ChatPanel`, `src/ui/encounter/ChatPanel.tsx`: every line with
   its receivers, "Send to" everyone or one character view via `AudienceField`, shared with `ShowPanel`). Player:
-  `PlayerChat` (`src/ui/player/PlayerChat.tsx`, a bottom sheet below 700 px): unread count, lines, and with `chat`
-  a box with "Only to the DM". Layout: `.player-bottom` holds the `.player-tools` stack bottom left (chat, picture
-  upload, `PlayerSound`'s volume) and the status bottom right, wrapping the status below the stack where both do
-  not fit; below 700 px it sits above the collapsed sheet, and while the sheet or the chat is open it hides
-  everything but a broken-link status, which moves to the top.
+  the Chat tab of the player panel (`PlayerChat`, `src/ui/player/PlayerChat.tsx`): lines, marked read while the
+  tab shows, and with `chat` a box with "Only to the DM". Layout: `.player-bottom` holds the `.player-tools`
+  stack bottom left of the map (the volume without a panel, "Tap to enable sound") and the status bottom right,
+  wrapping the status below the stack where both do not fit; below 700 px it sits above the collapsed panel, and
+  while the panel is open it hides everything but a broken-link status, which moves to the top.
 - Player data (`src/sync/playerData.ts`, `usePlayerDataStore {campaignId, notes, overlays, pending}`): the
   publisher calls `ensurePlayerData(campaignId, view)` for each active character view, and `startViewLinks` for
   every party member of the open encounter's campaign once its party is read, so edits waiting since the last run
-  show in the Players popover before their players are back. It loads `notes.md`, `sheet.json` and `pending.json`
+  show in the Requests tab before their players are back. It loads `notes.md`, `sheet.json` and `pending.json`
   once per campaign and view, sets the store only when read (so it is safe while publishing; text a player sent
   meanwhile wins, a newer queued edit of the same value replaces the stored one) and resolves then. Each view's
   file work runs one after the other (the load too, so a write asked for meanwhile keeps what the files held).
@@ -1014,7 +1102,7 @@ kind: say|roll, text}`, at most `CHAT_MAX_LINES` 200, `appendChat` drops the old
   `storePlayerSheet` with a log line. In `approve` mode `handleSheetEdit` queues the edit (`queueSheetEdit`: a
   newer edit of the same value, `sheetEditTarget`, replaces it; written to `pending.json`) and answers "Waiting for
   the DM"; asking for the value the character already has takes the queued edit back ("Taken back").
-  `PlayerEditsLine` (`src/ui/shell/PlayerEdits.tsx`, Players popover, counted in its status) offers Accept
+  The Requests tab (above) offers Accept
   (`acceptSheetEdit`: checks again and drops the edit with a notice when the value is no longer `before`) and
   Reject (`rejectSheetEdit`); both take it off the queue and its file (`takeSheetEdit`). Every notice that answers
   an edit for good (refused, taken back, accepted, dropped, declined) carries it as `settles`. The publisher merges
@@ -1026,18 +1114,47 @@ kind: say|roll, text}`, at most `CHAT_MAX_LINES` 200, `appendChat` drops the old
   `settles` it or the view's character changes: the field shows it "(waiting for the DM)" and the next step
   starts from it, while the DM's sheet still shows the value the player saw. Answers arrive as `notice` and show
   briefly at the top (`PlayerNotice`).
+- Own conditions and concentration: `campaign.playerFeatures.selfEffects` (`off`/`auto`/`approve`, campaign v5,
+  off by default) is a second switch over the sheet-edit machinery: `PlayerChange` (`playerChangeSchema`) is a
+  `SheetEdit` or a `SelfEffect`, `changeMode(features, edit)` picks the switch, and `selfEffect` requests go to
+  `handleSheetEdit` as `{combatantId, edit: effect}`. `checkSheetEdit` refuses unchanged values and concentration
+  at 0 HP; the text reads "Thorin: poisoned", "Thorin: no longer poisoned", "Thorin: concentrating on Bless"
+  (the spell only names it; `combatant.concentrating` stays a flag). Applied in one `update` (`setCondition` in
+  `combatRules.ts`, shared with the DM's `toggleCondition`, also ends timed effects imposing a lifted condition)
+  with the "(player)" log line; queued in `approve` mode in the same `pending.json` (player-pending v2) and
+  accepted or rejected in the same DM list. The publisher sends `selfEffects` in the character's own
+  `PlayerEncounter`. Player: `SelfEffects` (`src/ui/player/actions/SelfEffects.tsx`, in the Sheet tab under the
+  condition chips) has a chip per condition and Concentrate / Stop concentrating with an optional spell box; in
+  `approve` mode a change shows dashed until a notice `settles` it (`waitingEdits` keyed by `sheetEditTarget`,
+  e.g. `condition:prone`).
+- Own initiative: while `campaign.playerFeatures.ownInitiative` is on (off by default), `rollInitiativeFor(null)`
+  (`combatantCommands.ts`, Roll initiative and Roll for everyone) rolls every combatant except the shown player
+  characters whose view is connected (`useConnectedViewsStore` in `src/sync/connectedViews.ts`: the views with a
+  receiver on any transport, set by the publisher, mirrored to the remote DM); those get `initiative: null` and
+  their ids in `encounter.initiativeAsked` (encounter v9), all in the one "Roll initiative" undo step.
+  `missingInitiative(encounter)` (asked and still without initiative, so a typed value ends the asking too) gives
+  that view `askInitiative` in its own `PlayerEncounter`; `InitiativePrompt`
+  (`src/ui/player/actions/InitiativePrompt.tsx`, top of the player panel) sends `initiative`. The DM app refuses
+  it unless the switch is on, the combatant is the view's own character and still missing, then rolls
+  `1d20 + Dex modifier` from the creature itself (`rollAskedInitiative`: log line "… (player)", undo step
+  "Initiative of Thorin", sorted) and answers `rolled` with the total, so a player cannot choose a number. The
+  Initiative strip shows "Waiting for …" with Roll for them (`rollInitiativeFor(ids)`, which also clears the
+  asking) and "player" in the empty initiative boxes; disconnected characters and monsters roll at once as before.
+  End combat clears the list. Everything is encounter state, so the remote DM sees and does the same.
 
 ## UI registries
 
 - Compendium tabs: `COMPENDIUM_TABS` (`src/ui/pages/CompendiumPage.tsx`: id, label, icon, library kinds for load
   problems, `Body`, optional `Actions` shown after the tab bar, so switching tabs never moves a tab) and the
   `CompendiumTab` union in `appStore.ts`.
-- Routes: `Route` union in `src/state/appStore.ts` + `Page` switch in `src/ui/DmApp.tsx`.
+- Routes: `Route` union in `src/state/appStore.ts` + `Page` switch in `src/ui/DmApp.tsx`; `campaigns` takes an
+  optional `tab` (`CampaignTab`) to open a campaign on that tab.
 - Home (`src/ui/home/HomePage.tsx`, default route): Continue card (`settings.lastEncounter`), recent maps and
   encounters, `FirstSteps` (progress in `settings.onboarding`, `completeOnboardingStep(step)`; step `srdData` opens
   the D&D 5e API import and is done when an import wrote something), drop zone, a Players card (`WindowLine`,
-  `LanLine`, `OnlineLine` from `src/ui/shell/PlayerLines.tsx`, shared with the rail's `PlayersMenu`; live from
-  `usePlayerWindowStore`, `useLanStore`, `useRelayStore`). `openSampleEncounter()`
+  `LanLine`, `OnlineLine`, `HandOutLine`, `RequestsLine` from `src/ui/shell/PlayerLines.tsx`, shared with the rail's
+  `PlayersMenu`, which adds `FeatureSummary`; live from `usePlayerWindowStore`, `useLanStore`, `useRelayStore`).
+  `openSampleEncounter()`
   (`onboarding.ts`) calls `ensureSampleCampaign(repository)` (`sampleCampaign.ts`). Before building encounters it
   imports the sample's monsters (`SAMPLE_MONSTER_INDEXES`) with `importApiMonsters`, which skips present ones; a
   failed download becomes an error asking to check the internet connection. While campaign `sample-campaign` does

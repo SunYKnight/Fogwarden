@@ -61,7 +61,8 @@ export function DndApiImportDialog() {
     areas: true,
     magicItems: true,
     equipment: true,
-    pictures: true,
+    // 580 MB against 2 MB for everything else: opt-in.
+    pictures: false,
   });
   const [progress, setProgress] = useState(NO_PROGRESS);
   const running = useRef<AbortController | null>(null);

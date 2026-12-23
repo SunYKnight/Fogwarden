@@ -10,7 +10,6 @@ import { Button, confirmDialog, EmptyState, Icon, openContextMenu, type MenuItem
 import { openNewEncounter } from './compendiumUi';
 import { openNewMapWizard } from './NewMapWizard';
 import { MapExportDialog } from './MapExportDialog';
-import { countText, setPackEnabled } from './PackLibrary';
 
 async function duplicateMap(ref: DocRef, name: string): Promise<void> {
   const { repository, notify } = useAppStore.getState();
@@ -19,48 +18,35 @@ async function duplicateMap(ref: DocRef, name: string): Promise<void> {
   notify(`Created "${copy.name}"`);
 }
 
-/** Deleting a user copy of a pack's map brings the pack's version back. */
-async function deleteMap(entry: LibraryEntry<'map'>): Promise<void> {
+/**
+ * Deletes a map of My content after asking; for a user copy of a pack's map that is a revert, which brings the
+ * pack's version back. Pack maps themselves are read-only, like the compendium's pack entries.
+ */
+async function removeMap(entry: LibraryEntry<'map'>): Promise<void> {
   const { name } = entry.doc;
-  const edited = entry.overrides.length > 0;
-  const ok = await confirmDialog({
-    title: edited ? 'Delete edited copy' : 'Delete map',
-    message: edited
-      ? `Your edits to "${name}" are deleted with their images and models; the pack's version comes back.`
-      : `"${name}" is deleted with its images and models. Encounters using it will have no map.`,
-    confirmLabel: edited ? 'Delete copy' : 'Delete map',
-    danger: true,
-  });
+  const original = entry.overrides[0] && packName(useLibraryStore.getState().packs, entry.overrides[0]);
+  const ok = await confirmDialog(
+    original
+      ? {
+          title: 'Revert to pack version',
+          message:
+            `Your edits to "${name}" are deleted with their images and models; the version from "${original}" ` +
+            'comes back.',
+          confirmLabel: 'Revert',
+          danger: true,
+        }
+      : {
+          title: 'Delete map',
+          message: `"${name}" is deleted with its images and models. Encounters using it will have no map.`,
+          confirmLabel: 'Delete map',
+          danger: true,
+        },
+  );
   if (ok) {
     const { repository, notify } = useAppStore.getState();
     await repository.remove('map', entry.ref.id);
     await useLibraryStore.getState().refresh('map');
-    notify(`Deleted "${name}"`);
-  }
-}
-
-/**
- * Pack files belong to the pack, so a pack's map goes by turning the pack off; Settings > Content brings it
- * back. The confirm names everything else the pack holds, since that goes too.
- */
-async function hidePackMap(entry: LibraryEntry<'map'>): Promise<void> {
-  const pack = useLibraryStore.getState().packs.find((p) => p.source.pack === entry.pack);
-  if (!pack) {
-    throw new Error(`The pack "${entry.pack}" of "${entry.doc.name}" is not installed`);
-  }
-  const { name } = pack.manifest;
-  const alone = Object.entries(pack.counts).every(([kind, n]) => n === (kind === 'map' ? 1 : 0));
-  const ok = await confirmDialog({
-    title: 'Delete map',
-    message:
-      `"${entry.doc.name}" comes with the pack "${name}" and is removed by turning that pack off` +
-      `${alone ? '' : `, which also hides the rest of it (${countText(pack.counts)})`}. Encounters using it ` +
-      'will have no map. Turn the pack on again in Settings > Content to get it back.',
-    confirmLabel: alone ? 'Delete map' : 'Turn pack off',
-    danger: true,
-  });
-  if (ok) {
-    await setPackEnabled(pack, false);
+    notify(original ? `Reverted "${name}"` : `Deleted "${name}"`);
   }
 }
 
@@ -72,7 +58,8 @@ function MapCard({ entry }: { entry: LibraryEntry<'map'> }) {
   const fromPack = useLibraryStore((s) => packName(s.packs, pack));
   const edit = () => navigate({ page: 'map-editor', map: ref });
   const duplicate = () => duplicateMap(ref, doc.name).catch(reportError);
-  const remove = () => (shipped ? hidePackMap(entry) : deleteMap(entry)).catch(reportError);
+  const remove = () => removeMap(entry).catch(reportError);
+  const reverts = overrides.length > 0;
   const [exporting, setExporting] = useState(false);
   const loadForExport = async () => {
     const map = await useAppStore.getState().repository.load('map', ref);
@@ -86,7 +73,13 @@ function MapCard({ entry }: { entry: LibraryEntry<'map'> }) {
       { label: 'Duplicate', icon: 'copy', run: duplicate },
       { label: 'Use in a new encounter…', icon: 'swords', run: () => openNewEncounter(null, ref) },
       { label: 'Export…', icon: 'download', run: () => setExporting(true) },
-      { label: 'Delete', icon: 'trash', danger: true, run: remove },
+      {
+        label: reverts ? 'Revert to pack version' : 'Delete',
+        icon: reverts ? 'undo' : 'trash',
+        danger: true,
+        disabled: shipped,
+        run: remove,
+      },
     ];
     openContextMenu(e.clientX, e.clientY, items);
   };
@@ -98,29 +91,38 @@ function MapCard({ entry }: { entry: LibraryEntry<'map'> }) {
           <AssetImage asset={doc.image?.asset ?? null} alt={doc.name} />
         </button>
         <div className="body">
-          <div className="row">
-            <strong className="row-name" title={doc.name}>
-              {doc.name}
-            </strong>
+          <strong className="map-card-name" title={doc.name}>
+            {doc.name}
+          </strong>
+          <div className="row wrap">
+            <span className="muted">
+              {doc.grid.squaresX} × {doc.grid.squaresY} squares
+            </span>
             {shipped && (
               <span className="badge" title={`From the pack "${fromPack}"; editing creates your copy`}>
                 <Icon name="lock" size={12} /> {fromPack}
               </span>
             )}
-            {overrides.length > 0 && (
+            {reverts && (
               <span className="badge data" title="Your copy of a pack's map">
                 your copy
               </span>
             )}
           </div>
-          <span className="muted">
-            {doc.grid.squaresX} × {doc.grid.squaresY} squares
-          </span>
-          <div className="row">
+          <div className="row map-card-actions">
             <Button icon="edit" label="Edit" onClick={edit} />
-            <Button icon="copy" label="Duplicate" onClick={duplicate} />
+            <Button icon="copy" label="Duplicate" iconOnly onClick={duplicate} />
             <div className="spacer" />
-            <Button icon="trash" label="Delete" iconOnly variant="danger" onClick={remove} />
+            {!shipped && (
+              <Button
+                icon={reverts ? 'undo' : 'trash'}
+                label={reverts ? 'Revert to pack version' : 'Delete'}
+                iconOnly
+                variant="ghost"
+                className="row-delete"
+                onClick={remove}
+              />
+            )}
           </div>
         </div>
       </div>

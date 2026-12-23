@@ -13,6 +13,7 @@ import { areaDamage, type DamageResponse } from '@/core/rules/areaEffects';
 import { rollDice, type DiceRoll } from '@/core/rules/dice';
 import { splitXp } from '@/core/rules/difficulty';
 import { creatureResources } from '@/core/rules/resources';
+import { expireArea } from './areaLifetime';
 import { addLog, applyDamage, currentCombatant, describeRoll, nextTurn, type Rng } from './encounterActions';
 
 /**
@@ -88,6 +89,16 @@ export function removeEffect(encounter: Encounter, combatant: Combatant, effectI
   }
 }
 
+/** Imposes or lifts `condition` by hand; a timed effect imposing it ends with it. */
+export function setCondition(combatant: Combatant, condition: Condition, on: boolean): void {
+  if (!on) {
+    combatant.conditions = combatant.conditions.filter((c) => c !== condition);
+    combatant.effects = combatant.effects.filter((e) => e.condition !== condition);
+  } else if (!combatant.conditions.includes(condition)) {
+    combatant.conditions = [...combatant.conditions, condition];
+  }
+}
+
 /** Ends at its own boundary, or once its round is over when that boundary never came (combatant removed). */
 function endsAt(expires: EffectExpiry, boundary: EffectExpiry): boolean {
   const same = expires.round === boundary.round && expires.turnOf === boundary.turnOf && expires.at === boundary.at;
@@ -104,6 +115,13 @@ export function expireEffects(encounter: Encounter, boundary: EffectExpiry): voi
     );
     ended.forEach((e) => addLog(encounter, 'note', `${e.name} on ${c.name} ended`));
   });
+}
+
+/** Removes and logs every placed area whose duration ends at `boundary`. */
+export function expireAreas(encounter: Encounter, boundary: EffectExpiry): void {
+  encounter.markers
+    .filter((m) => m.expires !== undefined && endsAt(m.expires, boundary))
+    .forEach((m) => expireArea(encounter, m));
 }
 
 /** Legendary actions come back and spent recharge abilities roll their d6 at the start of the turn. */
@@ -129,9 +147,9 @@ function crossesLairCount(from: number, to: number): boolean {
 }
 
 /**
- * Next turn with its upkeep: effects ending with the previous turn or at the start of the new one expire,
- * a lair reminder when initiative 20 passes, then the new combatant's legendary actions and recharges.
- * Returns the names of the creatures due a lair action.
+ * Next turn with its upkeep: effects and placed areas ending with the previous turn or at the start of the
+ * new one expire, a lair reminder when initiative 20 passes, then the new combatant's legendary actions and
+ * recharges. Returns the names of the creatures due a lair action.
  */
 export function advanceTurn(encounter: Encounter, creatureOf: CreatureOf, rng?: Rng): string[] {
   const previous = currentCombatant(encounter);
@@ -139,6 +157,7 @@ export function advanceTurn(encounter: Encounter, creatureOf: CreatureOf, rng?: 
   nextTurn(encounter);
   const current = currentCombatant(encounter);
   if (previous) expireEffects(encounter, { round: previousRound, turnOf: previous.id, at: 'end' });
+  if (previous) expireAreas(encounter, { round: previousRound, turnOf: previous.id, at: 'end' });
   const initiative = (c: Combatant | null, none: number) => (c ? (c.initiative ?? -Infinity) : none);
   const from = initiative(previous, Infinity);
   const to = initiative(current, -Infinity);
@@ -158,6 +177,7 @@ export function advanceTurn(encounter: Encounter, creatureOf: CreatureOf, rng?: 
   if (current) {
     addLog(encounter, 'turn', `Round ${encounter.round}: ${current.name}`);
     expireEffects(encounter, { round: encounter.round, turnOf: current.id, at: 'start' });
+    expireAreas(encounter, { round: encounter.round, turnOf: current.id, at: 'start' });
     startOfTurn(encounter, current, creatureOf(current), rng);
   }
   return names;

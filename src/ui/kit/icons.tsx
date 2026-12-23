@@ -105,6 +105,8 @@ const ICON_PATHS = {
   package: ['M12 3l8 4v10l-8 4-8-4V7z', 'M4 7l8 4 8-4', 'M12 11v10', 'M8 5l8 4'],
   grip: ['M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01'],
   filter: ['M3 5h18l-7 8v6l-4 2v-8z'],
+  inbox: ['M3 13l3-8h12l3 8v6H3z', 'M3 13h5l1 3h6l1-3h5'],
+  printer: ['M6 9V3h12v6', 'M6 18H4v-9h16v9h-2', 'M6 14h12v7H6z'],
 } satisfies Record<string, string[]>;
 
 export type IconName = keyof typeof ICON_PATHS;

@@ -2,6 +2,7 @@ import { applyPatches, enablePatches, produceWithPatches, type Draft, type Patch
 import { create } from 'zustand';
 import type { BattleMap, Encounter } from '@/core/model';
 import { HeightField } from '@/core/terrain/heightfield';
+import { settleAreas } from './areaLifetime';
 import { History } from './history';
 
 enablePatches();
@@ -29,7 +30,7 @@ export interface EncounterRemote {
 
 /**
  * A change of the open encounter; `from` and `to` are store revisions. `patches` is null when `open` or
- * `close` replaced the encounter (and its map) as a whole.
+ * `close` replaced the encounter (and its map) as a whole, or Play changed the map.
  */
 export interface EncounterChange {
   patches: Patch[] | null;
@@ -72,9 +73,21 @@ function changed(next: Encounter, patches: Patch[]): void {
   notify({ patches, from, to: from + 1 });
 }
 
+/** Play changed the map: autosave writes it, and remote DMs get it like a newly opened one. */
+function mapChanged(next: BattleMap): void {
+  useEncounterStore.setState((s) => ({
+    map: next,
+    mapRevision: s.mapRevision + 1,
+    canUndo: history.canUndo,
+    canRedo: history.canRedo,
+  }));
+  const { revision } = useEncounterStore.getState();
+  notify({ patches: null, from: revision, to: revision });
+}
+
 interface EncounterState {
   encounter: Encounter | null;
-  /** Map the encounter plays on; read-only during play (door states live in the encounter). */
+  /** Map the encounter plays on; play changes door and light states in the encounter and only regions here. */
   map: BattleMap | null;
   terrain: HeightField | null;
   /**
@@ -83,6 +96,8 @@ interface EncounterState {
    */
   revision: number;
   savedRevision: number;
+  /** Incremented when Play changes the map (`updateMap` and its undo); autosave writes the map then. */
+  mapRevision: number;
   selectedCombatantId: string | null;
   canUndo: boolean;
   canRedo: boolean;
@@ -91,6 +106,11 @@ interface EncounterState {
   close(): void;
   /** Applies `recipe`; changes outside the log and fog become one undo step named `label`. */
   update(recipe: (draft: Draft<Encounter>) => void, label?: string): void;
+  /**
+   * Changes the map itself from Play, for effects that are part of the place (regions); one undo step named
+   * `label`, saved into the map document at once. Walls, terrain and the grid are the map editor's to change.
+   */
+  updateMap(recipe: (draft: Draft<BattleMap>) => void, label: string): void;
   /** Reverts the last undo step; returns its label, null when there was none. */
   undo(): string | null;
   redo(): string | null;
@@ -104,6 +124,7 @@ export const useEncounterStore = create<EncounterState>((set, get) => ({
   terrain: null,
   revision: 0,
   savedRevision: 0,
+  mapRevision: 0,
   selectedCombatantId: null,
   canUndo: false,
   canRedo: false,
@@ -133,7 +154,12 @@ export const useEncounterStore = create<EncounterState>((set, get) => ({
     if (!encounter) {
       throw new Error('No encounter is open');
     }
-    const [next, patches, inverse] = produceWithPatches(encounter, recipe);
+    // Areas follow their casters whatever the change was: lost concentration,
+    // a failed save, a removed combatant.
+    const [next, patches, inverse] = produceWithPatches(encounter, (draft) => {
+      recipe(draft);
+      settleAreas(draft);
+    });
     const undoable = patches.filter(isTrackedPatch);
     if (remote && next !== encounter) {
       set((s) => ({ encounter: next, revision: s.revision + 1, savedRevision: s.revision + 1 }));
@@ -143,6 +169,18 @@ export const useEncounterStore = create<EncounterState>((set, get) => ({
         history.push({ kind: 'patches', label, patches: undoable, inverse: inverse.filter(isTrackedPatch) });
       }
       changed(next, patches);
+    }
+  },
+
+  updateMap: (recipe, label) => {
+    const { map } = get();
+    if (!map || remote) {
+      throw new Error(remote ? 'Only the desktop app can change the map' : 'The encounter has no map');
+    }
+    const [next, patches, inverse] = produceWithPatches(map, recipe);
+    if (next !== map) {
+      history.push({ kind: 'patches', label, patches, inverse, scope: 'map' });
+      mapChanged(next);
     }
   },
 
@@ -162,10 +200,12 @@ export const useEncounterStore = create<EncounterState>((set, get) => ({
 }));
 
 function applyHistoryStep(direction: 'undo' | 'redo'): string | null {
-  const { encounter } = useEncounterStore.getState();
+  const { encounter, map } = useEncounterStore.getState();
   const entry = encounter ? (direction === 'undo' ? history.takeUndo() : history.takeRedo()) : undefined;
-  if (encounter && entry?.kind === 'patches') {
-    const patches = direction === 'undo' ? entry.inverse : entry.patches;
+  const patches = entry?.kind === 'patches' ? (direction === 'undo' ? entry.inverse : entry.patches) : null;
+  if (map && patches && entry?.kind === 'patches' && entry.scope === 'map') {
+    mapChanged(applyPatches(map, patches));
+  } else if (encounter && patches) {
     changed(applyPatches(encounter, patches), patches);
   }
   return entry?.label ?? null;

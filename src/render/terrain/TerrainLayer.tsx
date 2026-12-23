@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { DoubleSide, type BufferGeometry } from 'three';
+import { cliffChoice, sideLook } from '@/core/sideLooks';
 import { HeightField } from '@/core/terrain/heightfield';
 import { createProjectedMaterial } from '../materials/projectedMaterial';
+import { useSideSurface } from '../materials/sideTextures';
 import { useMapRender, type HitTag } from '../mapRenderContext';
 import { takeTerrainDirty } from './terrainDirty';
 import { createTerrainGeometry, updateTerrainGeometry, updateTerrainRegion } from './terrainGeometry';
@@ -10,14 +12,15 @@ const TERRAIN_HIT: HitTag = { kind: 'terrain', id: 'terrain' };
 
 export function TerrainLayer() {
   const { map, terrain, terrainVersion, uniforms } = useMapRender();
-  const { cliffMaterial, cliffSlopeDeg } = map.terrain;
+  const { cliffSlopeDeg } = map.terrain;
   const { cols, rows, spacingFt } = terrain;
+  const cliff = useSideSurface(sideLook(map.textures, cliffChoice(map)));
 
   const material = useMemo(() => {
-    const created = createProjectedMaterial(uniforms, { side: cliffMaterial, sideFromSlopeDeg: cliffSlopeDeg });
+    const created = createProjectedMaterial(uniforms, { side: cliff, sideFromSlopeDeg: cliffSlopeDeg });
     created.side = DoubleSide;
     return created;
-  }, [uniforms, cliffMaterial, cliffSlopeDeg]);
+  }, [uniforms, cliff, cliffSlopeDeg]);
 
   // Only a size change rebuilds buffers; sculpting edits them in place.
   const geometry = useMemo(

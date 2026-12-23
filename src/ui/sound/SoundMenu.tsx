@@ -218,7 +218,9 @@ export function SoundPanel() {
         </>
       )}
       {audio && (
-        <div className="row">
+        // Slider and switch share no row: in the 330 px Table tab the value
+        // and the switch's label would be cut.
+        <>
           <SliderField
             label="Volume (everyone)"
             value={Math.round(audio.volume * 100)}
@@ -229,11 +231,11 @@ export function SoundPanel() {
             onChange={(percent) => setAudio({ volume: percent / 100 })}
           />
           <CheckboxField
-            label="Hear here"
+            label="Hear it on this computer"
             value={audio.dmVolume > 0}
             onChange={(on) => setAudio({ dmVolume: on ? 1 : 0 })}
           />
-        </div>
+        </>
       )}
       <SoundBoard />
     </div>

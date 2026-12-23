@@ -1,14 +1,16 @@
-import { newId, type AreaMarker, type AreaShape, type MapPoint, type OpeningState } from '@/core/model';
+import type { AreaShape, MapPoint, OpeningState } from '@/core/model';
 import type { MapPointerEvent } from '@/render/mapRenderContext';
 import { snapTokenPoint } from '@/render/tokens/tokenPlacement';
-import { addLog, currentCombatant } from '@/state/encounterActions';
+import { currentCombatant } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
+import { placeTemplate } from './areaCommands';
+import { clickCombatant } from './combatantCommands';
 import { useEncounterUi } from './encounterUiStore';
+import { openingState, setOpeningState, toggleLight } from './mapSwitches';
 
 /** Shapes measured from their centre; they need no aiming click. */
 const RADIAL: Record<AreaShape, boolean> = { cone: false, cube: false, cylinder: true, line: false, sphere: true };
 
-const OPENING_VERB: Record<OpeningState, string> = { open: 'opened', closed: 'closed', locked: 'locked' };
 const CLICK_NEXT: Record<OpeningState, OpeningState> = { open: 'closed', closed: 'open', locked: 'locked' };
 const SHIFT_NEXT: Record<OpeningState, OpeningState> = { open: 'locked', closed: 'locked', locked: 'closed' };
 
@@ -28,44 +30,23 @@ function snapFor(combatantId: string, point: MapPoint, from: MapPoint | null): M
 
 /** Click toggles open/closed; Shift+click locks or unlocks. Locked doors don't open with a plain click. */
 function toggleOpening(id: string, lockToggle: boolean): void {
-  const { encounter, map, update } = useEncounterStore.getState();
+  const { encounter, map } = useEncounterStore.getState();
   const opening = map?.openings.find((o) => o.id === id);
-  const state = opening && (encounter?.openingStates[id] ?? opening.state);
-  const next = state && (lockToggle ? SHIFT_NEXT : CLICK_NEXT)[state];
-  if (opening && next && next !== state) {
-    update((d) => {
-      d.openingStates[id] = next;
-      addLog(d, 'note', `${opening.kind} ${OPENING_VERB[next]}`);
-    }, `${opening.kind} ${OPENING_VERB[next]}`);
+  if (encounter && opening) {
+    setOpeningState(id, (lockToggle ? SHIFT_NEXT : CLICK_NEXT)[openingState(encounter, opening)]);
   }
 }
 
 function placeMarker(point: MapPoint): void {
   const { placement } = useEncounterUi.getState();
   if (placement && (placement.origin || RADIAL[placement.template.shape])) {
-    const { template } = placement;
     const origin = placement.origin ?? point;
-    const marker: AreaMarker = {
-      id: newId(),
-      templateId: template.id,
-      label: template.name,
-      shape: template.shape,
-      sizeFt: template.sizeFt,
-      widthFt: template.widthFt,
-      heightFt: template.heightFt,
+    placeTemplate(placement.template, {
       origin,
       directionDeg: placement.origin ? directionDeg(origin, point) : 0,
-      color: template.color,
-      opacity: template.opacity,
-      visibleToPlayers: true,
-      save: template.save,
-    };
-    useEncounterStore.getState().update((d) => {
-      d.markers.push(marker);
-      addLog(d, 'note', `${template.name} placed`);
-    }, `Place ${template.name}`);
-    // The Areas tab then lists who is inside, ready for saves and damage.
-    useEncounterUi.setState({ placement: null, pointer: null, areaTargetsId: marker.id, inspectorTab: 'areas' });
+      custom: placement.custom,
+    });
+    useEncounterUi.setState({ placement: null, pointer: null });
   } else if (placement) {
     useEncounterUi.setState({ placement: { ...placement, origin: point } });
   }
@@ -101,13 +82,19 @@ function selectPointer(event: MapPointerEvent): void {
   const token = hit?.kind === 'token' ? store.encounter?.combatants.find((c) => c.id === hit.id) : undefined;
   if (primaryDown && ui.placingId) {
     placeToken(ui.placingId, point);
+  } else if (primaryDown && token && (ui.targeting || event.shiftKey)) {
+    clickCombatant(token.id, event.shiftKey && !ui.targeting);
   } else if (primaryDown && token) {
-    store.select(token.id);
+    clickCombatant(token.id, false);
     if (token.position)
       useEncounterUi.setState({ drag: { combatantId: token.id, from: token.position, to: token.position } });
-  } else if (primaryDown && hit?.kind === 'opening') {
+  } else if (primaryDown && hit?.kind === 'opening' && !ui.targeting) {
     toggleOpening(hit.id, event.shiftKey);
-  } else if (primaryDown) {
+  } else if (primaryDown && hit?.kind === 'light' && !ui.targeting) {
+    toggleLight(hit.id);
+  } else if (primaryDown && !ui.targeting) {
+    // While targeting, a click beside a token keeps the attack waiting.
+    useEncounterUi.setState({ groupIds: [], quickAmount: '' });
     store.select(null);
   } else if (event.type === 'move' && point && ui.drag) {
     // Moves inside one square snap to the same spot; no re-render for those.

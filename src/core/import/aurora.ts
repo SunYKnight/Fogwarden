@@ -54,7 +54,7 @@ function supportsList(element: XmlElement): string[] {
 }
 
 /** `ID_INTERNAL_WEAPON_PROPERTY_TWOHANDED` style supports with `prefix`, as readable words. */
-function internalSupports(element: XmlElement, prefix: string): string[] {
+export function internalSupports(element: XmlElement, prefix: string): string[] {
   return textOf(firstChild(element, 'supports'))
     .split(',')
     .map((s) => s.trim())

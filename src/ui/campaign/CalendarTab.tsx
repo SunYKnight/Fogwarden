@@ -270,7 +270,6 @@ export function CalendarTab({ campaignId }: CampaignTabProps) {
               key={step}
               icon="clock"
               label={ADVANCE_STEPS[step].label}
-              variant={step === 'longRest' ? 'primary' : 'default'}
               title={`${ADVANCE_STEPS[step].minutes} minutes`}
               disabled={busy}
               onClick={() => advance(step).catch(reportError)}
@@ -307,6 +306,7 @@ export function CalendarTab({ campaignId }: CampaignTabProps) {
                 label={`Remove ${event.title}`}
                 iconOnly
                 variant="ghost"
+                className="row-delete"
                 onClick={() => removeEvent(event).catch(reportError)}
               />
             </div>

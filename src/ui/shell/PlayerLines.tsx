@@ -4,10 +4,14 @@ import { countOf } from '@/core/plural';
 import { useAppStore } from '@/state/appStore';
 import { useLanStore } from '@/state/lanStore';
 import { useRelayStore } from '@/state/relayStore';
+import { useLinkServersStore } from '@/sync/linkCards';
+import { useEncounterUi } from '../encounter/encounterUiStore';
 import { Button, Icon, type IconName } from '../kit';
 import { closePlayerWindow, monitorLabel, openPlayerWindow, usePlayerWindowStore } from '../playerWindow';
+import { openHandOutLinks } from '../players/HandOutLinks';
+import { useRequestCount } from '../players/RequestsPanel';
 import { LINK_TEXT, RelayButton } from '../server/OnlineSection';
-import { LanButton, LanLinks } from './LanControls';
+import { LanButton, LanDmLink } from './LanControls';
 
 const DESKTOP_ONLY = 'Needs the desktop app';
 
@@ -37,8 +41,15 @@ function PlayersLine({ icon, title, status, actions }: LineProps) {
   );
 }
 
-/** Player window on a second screen: where it is open, with open and close. */
-export function WindowLine() {
+/** The Players popover's one accent: handing out links while a server runs, else opening the player window. */
+export function usePlayersAccent(): 'window' | 'links' | null {
+  const windowOpen = usePlayerWindowStore((s) => s.open);
+  const running = useLinkServersStore((s) => s.lanHosts.length > 0 || s.onlineBase !== null);
+  return running ? 'links' : windowOpen ? null : 'window';
+}
+
+/** Player window on a second screen: where it is open, with open and close; `primary` makes Open the accent. */
+export function WindowLine({ primary = false }: { primary?: boolean }) {
   const settings = useAppStore((s) => s.settings);
   const reportError = useAppStore((s) => s.reportError);
   const { open, monitor } = usePlayerWindowStore();
@@ -59,7 +70,7 @@ export function WindowLine() {
           <Button
             icon="external"
             label="Open"
-            variant="primary"
+            variant={primary ? 'primary' : 'default'}
             disabled={!settings}
             onClick={() => (settings ? openPlayerWindow(settings).catch(reportError) : undefined)}
           />
@@ -69,11 +80,11 @@ export function WindowLine() {
   );
 }
 
-/** LAN server: address and players while it runs, start and stop, and its links on demand. */
-export function LanLine({ linksOpen }: { linksOpen: boolean }) {
+/** LAN server: address and players while it runs, start and stop, and the DM link on demand. */
+export function LanLine() {
   const info = useLanStore((s) => s.info);
   const remoteDm = useLanStore((s) => (s.remoteDms > 0 ? ' · Remote DM connected' : ''));
-  const [showLinks, setShowLinks] = useState(linksOpen);
+  const [showDmLink, setShowDmLink] = useState(false);
   const desktop = isTauri();
   const address = info?.hosts[0];
   const status = !desktop
@@ -92,12 +103,12 @@ export function LanLine({ linksOpen }: { linksOpen: boolean }) {
             <>
               {info && (
                 <Button
-                  icon="qr"
-                  label="Links and QR codes"
+                  icon="link"
+                  label="DM link for my laptop"
                   iconOnly
                   variant="ghost"
-                  active={showLinks}
-                  onClick={() => setShowLinks(!showLinks)}
+                  active={showDmLink}
+                  onClick={() => setShowDmLink(!showDmLink)}
                 />
               )}
               <LanButton variant="default" />
@@ -105,9 +116,9 @@ export function LanLine({ linksOpen }: { linksOpen: boolean }) {
           )
         }
       />
-      {info && showLinks && (
+      {info && showDmLink && (
         <div className="players-line-detail">
-          <LanLinks info={info} />
+          <LanDmLink info={info} />
         </div>
       )}
     </>
@@ -137,6 +148,57 @@ export function OnlineLine() {
       title="Online"
       status={status}
       actions={desktop && setUp && <RelayButton remote={setUp} variant="default" />}
+    />
+  );
+}
+
+/**
+ * Every player's link with its QR code; opens the hand-out view, which `onOpen` makes room for. `primary` makes
+ * the button the accent.
+ */
+export function HandOutLine({ onOpen, primary = false }: { onOpen?: () => void; primary?: boolean }) {
+  // The mirrored servers: a remote DM has no LAN or relay state of its own.
+  const running = useLinkServersStore((s) => s.lanHosts.length > 0 || s.onlineBase !== null);
+  return (
+    <PlayersLine
+      icon="qr"
+      title="Player links"
+      status={running ? 'One link and QR code per character' : 'Start LAN or connect online first'}
+      actions={
+        <Button
+          icon="qr"
+          label="Hand out links"
+          variant={primary ? 'primary' : 'default'}
+          onClick={() => {
+            onOpen?.();
+            openHandOutLinks();
+          }}
+        />
+      }
+    />
+  );
+}
+
+/** How many player requests wait, with the way to the Play page's Requests tab. */
+export function RequestsLine({ onOpen }: { onOpen?: () => void }) {
+  const count = useRequestCount();
+  const navigate = useAppStore((s) => s.navigate);
+  return count === 0 ? null : (
+    <PlayersLine
+      icon="inbox"
+      title="Requests"
+      status={`${countOf(count, 'request')} from players to review`}
+      actions={
+        <Button
+          icon="inbox"
+          label="Review"
+          onClick={() => {
+            onOpen?.();
+            useEncounterUi.setState({ inspectorTab: 'requests' });
+            navigate({ page: 'play' });
+          }}
+        />
+      }
     />
   );
 }

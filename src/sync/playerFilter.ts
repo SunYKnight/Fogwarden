@@ -1,20 +1,38 @@
 import type { CreatureIconKey } from '@/core/creatureTypeIcon';
 import {
+  ABILITIES,
+  defaultPlayerPrivacy,
   PARTY_VIEW,
+  SKILLS,
+  type Ability,
+  type AreaMarker,
   type AssetRef,
   type BattleMap,
   type CharacterSheet,
   type Combatant,
   type Creature,
+  type CreatureAction,
   type Encounter,
+  type PlayerPrivacy,
+  type Settings,
+  type Skill,
 } from '@/core/model';
+import { slug } from '@/core/import/ids';
+import type { Item } from '@/core/items';
 import { sheetFromCreature, sheetSpellInfo } from '@/core/rules/characterSheet';
 import { CREATURE_SPACE_FT } from '@/core/rules/space';
 import { creatureResources } from '@/core/rules/resources';
 import type { Spell } from '@/core/spells';
 import { cellRange, FOG_VISIBLE, type FogCells } from '@/core/vision/fog';
 import { currentCombatant } from '@/state/encounterActions';
-import type { CharacterDetails, PlayerCombatant, PlayerEncounter, PlayerSheet } from './protocol';
+import type {
+  CharacterDetails,
+  PlayerAttack,
+  PlayerCombatant,
+  PlayerEncounter,
+  PlayerSheet,
+  SheetItemInfo,
+} from './protocol';
 
 /** Secret openings players know about: only those standing open right now. */
 function openSecretIds(map: BattleMap, encounter: Encounter): Set<string> {
@@ -47,7 +65,7 @@ export function filterMapForPlayers(map: BattleMap, encounter: Encounter): Battl
 }
 
 /** Rough health in thirds of the maximum, which players see as the colour of a token's name tag. */
-export function healthBand(hp: Combatant['hp']): PlayerCombatant['health'] {
+export function healthBand(hp: Combatant['hp']): NonNullable<PlayerCombatant['health']> {
   const third = hp.max / 3;
   return hp.current <= 0 ? 'down' : hp.current < third ? 'critical' : hp.current < 2 * third ? 'wounded' : 'healthy';
 }
@@ -75,11 +93,22 @@ function visibleTo(combatant: Combatant, fog: FogCells | null): boolean {
   return seen;
 }
 
-function toPlayer(combatant: Combatant, token: AssetRef | null, typeIcon: CreatureIconKey | null): PlayerCombatant {
-  const { id, name, side, size, position, facingDeg, conditions, visionSource } = combatant;
+/** What players learn of one combatant beyond its token: the name they read and whether its health shows. */
+interface Disclosure {
+  name: string;
+  health: boolean;
+}
+
+function toPlayer(
+  combatant: Combatant,
+  token: AssetRef | null,
+  typeIcon: CreatureIconKey | null,
+  disclosure: Disclosure,
+): PlayerCombatant {
+  const { id, side, size, position, facingDeg, conditions, visionSource } = combatant;
   return {
     id,
-    name,
+    name: disclosure.name,
     side,
     size,
     position,
@@ -87,16 +116,37 @@ function toPlayer(combatant: Combatant, token: AssetRef | null, typeIcon: Creatu
     conditions,
     token,
     visionSource,
-    health: healthBand(combatant.hp),
+    ...(disclosure.health ? { health: healthBand(combatant.hp) } : {}),
     ...(typeIcon ? { typeIcon } : {}),
     ...(combatant.light ? { light: combatant.light } : {}),
   };
+}
+
+/**
+ * Names and health players get under the DM's privacy choice, which only covers enemies. "Enemy N" counts the
+ * enemies players may know of in the order of their real names, so a number stays with its creature through
+ * initiative order and fog; hidden enemies take no number, which would hint at them.
+ */
+function disclosures(encounter: Encounter, privacy: PlayerPrivacy): Map<string, Disclosure> {
+  const enemies = encounter.combatants
+    .filter((c) => c.side === 'enemy' && !c.hiddenFromPlayers)
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) || a.id.localeCompare(b.id));
+  const names: Record<PlayerPrivacy['enemyNames'], (c: Combatant, i: number) => string> = {
+    real: (c) => c.name,
+    numbered: (_, i) => `Enemy ${i + 1}`,
+    none: () => '',
+  };
+  const nameOf = names[privacy.enemyNames];
+  return new Map(enemies.map((c, i) => [c.id, { name: nameOf(c, i), health: privacy.enemyHealth }]));
 }
 
 export interface PlayerViewOptions {
   /** The DM's choice to show the turn order of the sent combatants. */
   showTurnOrder: boolean;
   standees: boolean;
+  diagonalRule: Settings['diagonalRule'];
+  /** The DM's choice what players see of enemies. */
+  privacy: PlayerPrivacy;
   /** Token picture of a combatant; the DM side resolves creature pictures and portraits here. */
   tokenOf: (combatant: Combatant) => AssetRef | null;
   /** Type icon of a combatant's library creature; null for ad-hoc combatants. */
@@ -106,13 +156,26 @@ export interface PlayerViewOptions {
 const PLAIN_VIEW: PlayerViewOptions = {
   showTurnOrder: false,
   standees: true,
+  diagonalRule: '5-5-5',
+  privacy: defaultPlayerPrivacy(),
   tokenOf: (c) => c.token,
   typeIconOf: () => null,
 };
 
 /**
+ * A shared area as players get it: its shape and what it does to sight, light and movement, which their view
+ * draws and counts. Who made it, how long it lasts and the DM's rules reminder stay with the DM.
+ */
+function markerForPlayers(marker: AreaMarker): AreaMarker {
+  const { sourceCombatantId: _by, sourceText: _from, expires: _until, concentration: _held, ...shared } = marker;
+  return { ...shared, ...(shared.effect && { effect: { ...shared.effect, note: '' } }) };
+}
+
+/**
  * Encounter as players may see it: hidden combatants never, other non-player combatants only while players
- * see a fog cell of the space they occupy; markers the DM shares; door states without closed secret doors.
+ * see a fog cell of the space they occupy; enemies named and their health shown as the DM chose; markers the DM
+ * shares; door states without closed secret doors; the fixed lights the DM lit or put out. Areas the DM does
+ * not share still shape the fog, which the DM computes.
  */
 export function filterEncounterForPlayers(
   encounter: Encounter,
@@ -120,14 +183,19 @@ export function filterEncounterForPlayers(
   fog: FogCells | null,
   view: PlayerViewOptions = PLAIN_VIEW,
 ): PlayerEncounter {
+  const disclosed = disclosures(encounter, view.privacy);
   const combatants = encounter.combatants
     .filter((c) => !c.hiddenFromPlayers && (c.side === 'player' || visibleTo(c, fog)))
-    .map((c) => toPlayer(c, view.tokenOf(c), view.typeIconOf(c)));
+    .map((c) =>
+      toPlayer(c, view.tokenOf(c), view.typeIconOf(c), disclosed.get(c.id) ?? { name: c.name, health: true }),
+    );
   const active = currentCombatant(encounter);
   const secret = new Set(map?.openings.filter((o) => o.secret).map((o) => o.id) ?? []);
   const openingStates = Object.fromEntries(
     Object.entries(encounter.openingStates).filter(([id, state]) => !secret.has(id) || state === 'open'),
   );
+  const fixedLights = new Set(map?.lights.filter((l) => l.attachedTo === null).map((l) => l.id) ?? []);
+  const lightStates = Object.fromEntries(Object.entries(encounter.lightStates).filter(([id]) => fixedLights.has(id)));
   return {
     encounterId: encounter.id,
     round: encounter.round,
@@ -135,14 +203,46 @@ export function filterEncounterForPlayers(
     combatants,
     showTurnOrder: view.showTurnOrder,
     standees: view.standees,
-    markers: encounter.markers.filter((m) => m.visibleToPlayers),
+    diagonalRule: view.diagonalRule,
+    markers: encounter.markers.filter((m) => m.visibleToPlayers).map(markerForPlayers),
     openingStates,
+    ...(Object.keys(lightStates).length > 0 && { lightStates }),
+  };
+}
+
+/** The attacks of a stat block's actions and bonus actions, for the player's roll buttons. */
+function playerAttacks(creature: Creature): PlayerAttack[] {
+  const of = (actions: CreatureAction[], bonusAction: boolean): PlayerAttack[] =>
+    actions.flatMap(({ name, attack }) =>
+      attack
+        ? [
+            {
+              name,
+              bonusAction,
+              toHit: attack.toHit,
+              reachFt: attack.reachFt,
+              rangeFt: attack.rangeFt,
+              damage: attack.damage,
+            },
+          ]
+        : [],
+    );
+  return [...of(creature.actions, false), ...of(creature.bonusActions, true)];
+}
+
+/** Save and skill bonuses of a stat block, as the sheet built from it counts them. */
+function playerChecks(creature: Creature): NonNullable<PlayerSheet['checks']> {
+  const { savingThrows, skills } = sheetFromCreature(creature);
+  return {
+    saves: Object.fromEntries(ABILITIES.map((a) => [a, savingThrows[a].bonus])) as Record<Ability, number>,
+    skills: Object.fromEntries(SKILLS.map((s) => [s, skills[s].bonus])) as Record<Skill, number>,
   };
 }
 
 /**
- * A player character's own sheet for its view; speeds and spell slots come from its library creature, spent
- * hit dice from the player's stored changes with the level as their number.
+ * A player character's own sheet for its view; speeds, spell slots, attacks and check bonuses come from its
+ * library creature, spent hit dice from the player's stored changes with the level as their number. Only here
+ * the exhaustion level travels; the shared combatants carry just the condition.
  */
 export function playerSheet(combatant: Combatant, creature: Creature | null, hitDiceUsed = 0): PlayerSheet {
   const slots = creature ? creatureResources(creature).slots : {};
@@ -159,6 +259,8 @@ export function playerSheet(combatant: Combatant, creature: Creature | null, hit
       .map(([level, max]) => ({ level: Number(level), max, used: combatant.resources.slotsUsed[level] ?? 0 }))
       .sort((a, b) => a.level - b.level),
     ...(combatant.level !== null && { hitDice: { used: hitDiceUsed, max: combatant.level } }),
+    ...(creature && { attacks: playerAttacks(creature), checks: playerChecks(creature) }),
+    ...(combatant.conditions.includes('exhaustion') && { exhaustion: combatant.exhaustionLevel ?? 1 }),
   };
 }
 
@@ -172,12 +274,38 @@ export function ownCharacter(encounter: Encounter, view: string): Combatant | un
     : encounter.combatants.find((c) => c.id === view && c.side === 'player' && !c.hiddenFromPlayers);
 }
 
-/** The full sheet of a library character: its sheet file, else one from its stat block; spells from the library. */
+/**
+ * Library details of the sheet's items by the name the sheet gives them: the item of the entry's library id,
+ * else the one of that name, as sheets written by hand carry no ids. Items the library lacks are left out.
+ */
+function sheetItemInfo(sheet: CharacterSheet, items: ReadonlyMap<string, Item>): Record<string, SheetItemInfo> {
+  const byName = new Map<string, Item>();
+  for (const item of items.values()) {
+    const key = slug(item.name);
+    if (!byName.has(key)) byName.set(key, item);
+  }
+  const info: Record<string, SheetItemInfo> = {};
+  for (const entry of sheet.inventory) {
+    const item = (entry.item === null ? undefined : items.get(entry.item)) ?? byName.get(slug(entry.name));
+    if (item) {
+      const { type, rarity, attunement, description } = item;
+      info[entry.name] = { type, rarity, attunement, description };
+    }
+  }
+  return info;
+}
+
+/**
+ * The full sheet of a library character: its sheet file, else one from its stat block; spells from the library.
+ * With `items` (the copy sent to the character's own player, who cannot read the library) also the texts of the
+ * items it carries, never those of other library items.
+ */
 export function characterDetails(
   creature: Creature,
   stored: CharacterSheet | undefined,
   spells: ReadonlyMap<string, Spell>,
+  items?: ReadonlyMap<string, Item>,
 ): CharacterDetails {
   const sheet = stored ?? sheetFromCreature(creature);
-  return { sheet, spells: sheetSpellInfo(sheet, spells) };
+  return { sheet, spells: sheetSpellInfo(sheet, spells), ...(items && { items: sheetItemInfo(sheet, items) }) };
 }

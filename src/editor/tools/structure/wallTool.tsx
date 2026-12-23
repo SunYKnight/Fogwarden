@@ -4,6 +4,7 @@ import { CheckboxField } from '@/ui/components/fields';
 import type { EditorTool } from '../../tool';
 import { addItem } from './documentEdits';
 import { DraftControls, DraftOverlay, draftPointer, resetDraft, useDraftKeys, type DraftActions } from './drafting';
+import { knownTexture } from './ownTextures';
 import { WallFields, type WallTemplate } from './propertyFields';
 
 const useWallTemplate = create<WallTemplate & { closed: boolean }>(() => ({
@@ -23,6 +24,8 @@ const WALL_DRAFT: DraftActions = {
     const template = useWallTemplate.getState();
     const wall: Wall = {
       ...template,
+      // The template is kept for the session and may name another map's.
+      texture: knownTexture(template.texture),
       id: newId(),
       points,
       closed: (template.closed || closedByClick) && points.length > 2,

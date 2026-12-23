@@ -16,6 +16,7 @@ import {
   SAMPLE_NIGHT_ID,
   SAMPLE_PREPARED_ID,
 } from './sampleContent';
+import { SAMPLE_CHARACTERS, SAMPLE_PARTY } from './sampleParty';
 
 /** A tour of the campaign tabs: two played sessions, quests in every state, people, places and a calendar. */
 
@@ -31,6 +32,8 @@ road, but the real threat is Brother Aldric, the chapel's former priest, who wak
 
 ## Where to look
 
+- **Party**: Thorin (dwarf fighter), Elara (human cleric) and Mirren (half-elf druid) with full character
+  sheets; "Hand out links" gives each player their own.
 - **Journal**: two played sessions; Play adds a timeline to the next one.
 - **People & places**: Sister Wren, Brother Aldric, Grisk, Oakhollow and the ruined chapel, linked to the
   encounters they appear in.
@@ -202,10 +205,35 @@ function createSampleCalendar(): Calendar {
   };
 }
 
+/** Writes the sample characters missing from the compendium, each with its sheet; the DM's versions stay. */
+async function ensureSampleCharacters(repository: Repository): Promise<void> {
+  await Promise.all(
+    Object.values(SAMPLE_CHARACTERS).map(async ({ creature, sheet }) => {
+      if ((await repository.sourceOf('creature', creature.id)) === null) {
+        await repository.save('creature', creature);
+        await repository.storeCharacterSheet(creature.id, sheet);
+      }
+    }),
+  );
+}
+
+/**
+ * Gives the sample campaign its party while it has none, as one created before the sample had a party; a party
+ * the DM put together stays.
+ */
+export async function ensureSampleParty(repository: Repository): Promise<void> {
+  const { campaigns } = await repository.listCampaigns();
+  const campaign = campaigns.find((c) => c.id === SAMPLE_CAMPAIGN_ID);
+  if (campaign?.party.length === 0) {
+    await ensureSampleCharacters(repository);
+    await repository.saveCampaign({ ...campaign, party: Object.values(SAMPLE_PARTY) });
+  }
+}
+
 /**
  * Creates the whole sample campaign when it does not exist yet; afterwards only the goblin ambush, which
- * "Open the sample encounter" opens. What the DM deleted or changed stays that way. The app ships no monsters,
- * so the missing ones come from the D&D 5e API first.
+ * "Open the sample encounter" opens, and the party while there is none. What the DM deleted or changed
+ * otherwise stays that way. The app ships no monsters, so the missing ones come from the D&D 5e API first.
  */
 export async function ensureSampleCampaign(repository: Repository): Promise<void> {
   if ((await repository.sourceOf('map', SAMPLE_MAP.id)) === null) {
@@ -224,6 +252,7 @@ export async function ensureSampleCampaign(repository: Repository): Promise<void
         { cause: error },
       );
     }
+    await ensureSampleCharacters(repository);
     const library = await loadSampleLibrary(repository);
     await Promise.all(encounters.map((id) => repository.saveEncounter(SAMPLE_ENCOUNTERS[id]!(library))));
   }
@@ -237,6 +266,16 @@ export async function ensureSampleCampaign(repository: Repository): Promise<void
     ]);
     // Written last: after a failed first run the next one starts over.
     const name = 'The chapel in the woods (sample)';
-    await repository.saveCampaign({ ...createCampaign(name), id: SAMPLE_CAMPAIGN_ID, notes: NOTES });
+    const campaign = createCampaign(name);
+    await repository.saveCampaign({
+      ...campaign,
+      id: SAMPLE_CAMPAIGN_ID,
+      notes: NOTES,
+      party: Object.values(SAMPLE_PARTY),
+      // The party's links show what a player gets: the full sheet.
+      playerFeatures: { ...campaign.playerFeatures, sheets: true },
+    });
+  } else {
+    await ensureSampleParty(repository);
   }
 }

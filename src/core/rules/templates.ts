@@ -23,7 +23,7 @@ function insideConvex(p: Vec2, polygon: Vec2[]): boolean {
  * Sphere and cylinder grow from the grid intersection nearest to the origin (DMG grid rule);
  * cone, line and cube start exactly at the origin.
  */
-function areaOrigin(area: PlacedArea, grid: Grid): Vec2 {
+export function areaOrigin(area: PlacedArea, grid: Grid): Vec2 {
   const size = grid.feetPerSquare;
   const round = area.shape === 'sphere' || area.shape === 'cylinder';
   return round
@@ -98,4 +98,19 @@ export function areaCells(area: PlacedArea, grid: Grid): { col: number; row: num
     }
   }
   return cells;
+}
+
+/**
+ * How far the area reaches above its origin: a cylinder its height, a sphere its radius (the dome over the
+ * ground it was cast on), cube and cone their size, a line its width.
+ */
+export function areaHeightFt(area: AreaDimensions): number {
+  const heights: Record<AreaDimensions['shape'], number> = {
+    cylinder: area.heightFt,
+    sphere: area.sizeFt,
+    cube: area.sizeFt,
+    cone: area.sizeFt,
+    line: area.widthFt,
+  };
+  return heights[area.shape];
 }

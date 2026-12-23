@@ -90,7 +90,7 @@ export function formatSpellFile(spell: Spell): string {
 }
 
 /** "Evocation cantrip", "3rd-level necromancy (ritual)". */
-export function spellSubtitle(spell: Spell): string {
+export function spellSubtitle(spell: Pick<Spell, 'level' | 'school' | 'ritual'>): string {
   const school = spell.school.toLowerCase();
   const base =
     spell.level === 0 ? `${spell.school} cantrip` : `${ORDINALS[spell.level] ?? `${spell.level}th`}-level ${school}`;

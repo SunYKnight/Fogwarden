@@ -82,6 +82,7 @@ const PLAYER_CHAT_MAX: usize = 500;
 const PLAYER_NOTE_MAX: usize = 20_000;
 const SHEET_VALUE_MAX: u32 = 1_000_000;
 const SHEET_ITEMS_MAX: u32 = 1000;
+const SELF_EFFECT_SPELL_MAX: usize = 40;
 // Receivers that fall this far behind are dropped and reconnect for a resend.
 const CHANNEL_CAPACITY: usize = 64;
 // `RELAY_LINK_REVOKED`: the player page stops reconnecting on this code.
@@ -743,6 +744,16 @@ enum PlayerPayload {
         combatant_id: String,
         edit: SheetEdit,
     },
+    #[serde(rename = "selfEffect")]
+    SelfEffect {
+        #[serde(rename = "combatantId")]
+        combatant_id: String,
+        effect: SelfEffect,
+    },
+    Initiative {
+        #[serde(rename = "combatantId")]
+        combatant_id: String,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -791,6 +802,35 @@ impl SheetEdit {
     }
 }
 
+// A condition or concentration players set on their own character.
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "field", rename_all = "camelCase", deny_unknown_fields)]
+enum SelfEffect {
+    Condition { condition: Condition, value: bool },
+    Concentration { spell: String, value: bool },
+}
+
+// `CONDITIONS` in `src/core/model/creature.ts`.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Condition {
+    Blinded,
+    Charmed,
+    Deafened,
+    Exhaustion,
+    Frightened,
+    Grappled,
+    Incapacitated,
+    Invisible,
+    Paralyzed,
+    Petrified,
+    Poisoned,
+    Prone,
+    Restrained,
+    Stunned,
+    Unconscious,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum RollMode {
@@ -836,6 +876,14 @@ impl PlayerPayload {
             PlayerPayload::Chat { text, .. } => character && (1..=PLAYER_CHAT_MAX).contains(&units(text)),
             PlayerPayload::Note { text } => character && units(text) <= PLAYER_NOTE_MAX,
             PlayerPayload::SheetEdit { combatant_id, edit } => character && combatant_id == view && edit.valid(),
+            PlayerPayload::SelfEffect { combatant_id, effect } => {
+                let valid = match effect {
+                    SelfEffect::Condition { .. } => true,
+                    SelfEffect::Concentration { spell, .. } => units(spell) <= SELF_EFFECT_SPELL_MAX,
+                };
+                character && combatant_id == view && valid
+            }
+            PlayerPayload::Initiative { combatant_id } => character && combatant_id == view,
         }
     }
 }
@@ -1950,6 +1998,48 @@ mod tests {
         assert!(edit(r#"{"field":"itemQuantity","index":1000,"value":1}"#).is_none());
         assert!(edit(r#"{"field":"itemEquipped","index":0,"value":"yes"}"#).is_none());
         assert!(edit(r#"{"field":"currency","coin":"xp","value":1}"#).is_none());
+    }
+
+    #[test]
+    fn players_set_conditions_and_roll_initiative_only_for_their_own_character() {
+        let rebuilt = |view: &str, payload: &str| {
+            rebuild_player_message(view, &format!(r#"{{"protocol":4,"from":"player","payload":{payload}}}"#))
+                .map(|text| text.to_string())
+        };
+        let same = |view: &str, payload: &str| {
+            let expected = format!("{view}\n{{\"protocol\":4,\"from\":\"player\",\"payload\":{payload}}}");
+            assert_eq!(rebuilt(view, payload), Some(expected), "{payload}");
+        };
+        let effects = [
+            r#"{"field":"condition","condition":"prone","value":true}"#,
+            r#"{"field":"condition","condition":"unconscious","value":false}"#,
+            r#"{"field":"concentration","spell":"Bless","value":true}"#,
+            r#"{"field":"concentration","spell":"","value":false}"#,
+        ];
+        for effect in effects {
+            same("A", &format!(r#"{{"type":"selfEffect","combatantId":"A","effect":{effect}}}"#));
+            // Another character, or the party screen.
+            assert!(rebuilt("A", &format!(r#"{{"type":"selfEffect","combatantId":"B","effect":{effect}}}"#)).is_none());
+            let party = format!(r#"{{"type":"selfEffect","combatantId":"party","effect":{effect}}}"#);
+            assert!(rebuilt("party", &party).is_none());
+        }
+        same("A", r#"{"type":"initiative","combatantId":"A"}"#);
+        assert!(rebuilt("A", r#"{"type":"initiative","combatantId":"B"}"#).is_none());
+        assert!(rebuilt("party", r#"{"type":"initiative","combatantId":"party"}"#).is_none());
+        // The DM app rolls; a player cannot name a result.
+        assert!(rebuilt("A", r#"{"type":"initiative","combatantId":"A","total":20}"#).is_none());
+        let effect = |effect: &str| {
+            rebuilt("A", &format!(r#"{{"type":"selfEffect","combatantId":"A","effect":{effect}}}"#))
+        };
+        assert!(effect(r#"{"field":"condition","condition":"blessed","value":true}"#).is_none());
+        assert!(effect(r#"{"field":"condition","condition":"prone","value":1}"#).is_none());
+        assert!(effect(r#"{"field":"condition","condition":"prone","value":true,"x":1}"#).is_none());
+        let spell = |text: String| effect(&format!(r#"{{"field":"concentration","spell":"{text}","value":true}}"#));
+        assert!(spell("x".repeat(41)).is_none());
+        assert!(spell("ü".repeat(40)).is_some());
+        assert!(effect(r#"{"field":"hp","value":3}"#).is_none());
+        let prone = r#"{"field":"condition","condition":"prone","value":true}"#;
+        assert!(rebuilt("A", &format!(r#"{{"type":"sheetEdit","combatantId":"A","edit":{prone}}}"#)).is_none());
     }
 
     #[test]

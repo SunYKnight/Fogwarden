@@ -4,12 +4,15 @@ import {
   createCreature,
   createEncounter,
   createMap,
+  defaultPlayerPrivacy,
   freshCombatState,
   PARTY_VIEW,
   type BattleMap,
   type Combatant,
   type Encounter,
+  type PlayerPrivacy,
 } from '@/core/model';
+import type { Item } from '@/core/items';
 import type { Spell } from '@/core/spells';
 import { HeightField } from '@/core/terrain/heightfield';
 import {
@@ -29,6 +32,8 @@ import {
   healthBand,
   ownCharacter,
   playerMapInputs,
+  playerSheet,
+  type PlayerViewOptions,
 } from './playerFilter';
 
 function combatant(id: string, extra: Partial<Combatant> = {}): Combatant {
@@ -100,6 +105,17 @@ const FOG: FogCells = {
 
 function encounterWith(combatants: Combatant[], extra: Partial<Encounter> = {}): Encounter {
   return { ...createEncounter('e', 'c1', null), combatants, ...extra };
+}
+
+function privateView(privacy: Partial<PlayerPrivacy>): PlayerViewOptions {
+  return {
+    showTurnOrder: false,
+    standees: true,
+    diagonalRule: '5-5-5',
+    privacy: { ...defaultPlayerPrivacy(), ...privacy },
+    tokenOf: (c) => c.token,
+    typeIconOf: () => null,
+  };
 }
 
 describe('filterMapForPlayers', () => {
@@ -194,30 +210,147 @@ describe('filterEncounterForPlayers', () => {
     expect(opened.openingStates).toEqual({ secret: 'open' });
   });
 
+  it('shares what an area does, not who made it, how long it lasts or the DM note', () => {
+    const smoke = {
+      id: 'smoke',
+      templateId: null,
+      label: 'Smoke',
+      shape: 'sphere' as const,
+      sizeFt: 10,
+      widthFt: 5,
+      heightFt: 10,
+      origin: { x: 2.5, y: 2.5, elevationFt: 0 },
+      directionDeg: 0,
+      color: '#cccccc',
+      opacity: 0.5,
+      visibleToPlayers: true,
+      effect: { sight: 'obscured' as const, light: null, difficultTerrain: true, note: 'DC 13 to see the trap' },
+      sourceCombatantId: 'lurker',
+      sourceText: 'Wand of smoke',
+      expires: { round: 4, turnOf: 'lurker', at: 'start' as const },
+      concentration: true,
+    };
+    const encounter = encounterWith([], { markers: [smoke, { ...smoke, id: 'unseen', visibleToPlayers: false }] });
+    const [shared, ...others] = filterEncounterForPlayers(encounter, secretMap(), FOG).markers;
+    expect(others).toEqual([]);
+    expect(shared!.effect).toEqual({ sight: 'obscured', light: null, difficultTerrain: true, note: '' });
+    expect(Object.keys(shared!).sort()).toEqual(
+      Object.keys(smoke)
+        .filter((k) => !['sourceCombatantId', 'sourceText', 'expires', 'concentration'].includes(k))
+        .sort(),
+    );
+  });
+
+  it('passes the fixed lights the DM switched, and nothing while none was', () => {
+    const light = {
+      name: 'Brazier',
+      position: { x: 2.5, y: 2.5, elevationFt: 3 },
+      brightFt: 20,
+      dimFt: 20,
+      color: '#ffcc88',
+      enabled: true,
+    };
+    const map = {
+      ...secretMap(),
+      lights: [
+        { ...light, id: 'brazier', attachedTo: null },
+        { ...light, id: 'lantern', attachedTo: 'lurker' },
+      ],
+    };
+    expect(filterEncounterForPlayers(encounterWith([]), map, FOG)).not.toHaveProperty('lightStates');
+    const switched = encounterWith([], { lightStates: { brazier: false, lantern: false, gone: true } });
+    expect(filterEncounterForPlayers(switched, map, FOG).lightStates).toEqual({ brazier: false });
+  });
+
   it('gives every combatant a health band instead of hit points', () => {
     const encounter = encounterWith([
       combatant('goblin', { hp: { current: 2, max: 7, temp: 0 } }),
       combatant('pc', { side: 'player', hp: { current: 1, max: 30, temp: 0 } }),
     ]);
-    const [goblin, pc] = filterEncounterForPlayers(encounter, null, FOG).combatants;
+    const [goblin, pc] = filterEncounterForPlayers(encounter, null, FOG, privateView({ enemyHealth: true })).combatants;
     expect(goblin).toMatchObject({ id: 'goblin', health: 'critical' });
     expect(goblin).not.toHaveProperty('hp');
     expect(pc).toMatchObject({ id: 'pc', health: 'critical' });
     expect(pc).not.toHaveProperty('hp');
   });
 
+  it('hides the health of enemies only, by default', () => {
+    const encounter = encounterWith([
+      combatant('goblin', { hp: { current: 2, max: 7, temp: 0 } }),
+      combatant('wolf', { side: 'ally' }),
+      combatant('villager', { side: 'neutral' }),
+      combatant('pc', { side: 'player', hp: { current: 1, max: 30, temp: 0 } }),
+    ]);
+    const [goblin, wolf, villager, pc] = filterEncounterForPlayers(encounter, null, FOG).combatants;
+    expect(goblin).not.toHaveProperty('health');
+    expect(wolf).toMatchObject({ health: 'healthy' });
+    expect(villager).toMatchObject({ health: 'healthy' });
+    expect(pc).toMatchObject({ health: 'critical' });
+  });
+
+  it('sends real enemy names by default', () => {
+    const encounter = encounterWith([combatant('g1', { name: 'Goblin 1' })]);
+    expect(filterEncounterForPlayers(encounter, null, FOG).combatants[0]!.name).toBe('Goblin 1');
+  });
+
+  it('numbers enemies in the order of their real names, never sending those names', () => {
+    const encounter = encounterWith([
+      combatant('g10', { name: 'Goblin 10' }),
+      combatant('pc', { side: 'player', name: 'Thorin' }),
+      combatant('hidden', { name: 'Assassin 1', hiddenFromPlayers: true }),
+      combatant('g2', { name: 'Goblin 2' }),
+      combatant('fogged', { name: 'Hobgoblin 1', position: { x: 12.5, y: 2.5, elevationFt: 0 } }),
+      combatant('wolf', { side: 'ally', name: 'Wolf 1' }),
+      combatant('b1', { name: 'Bugbear 1' }),
+    ]);
+    const filtered = filterEncounterForPlayers(encounter, null, FOG, privateView({ enemyNames: 'numbered' }));
+    expect(filtered.combatants.map((c) => [c.id, c.name])).toEqual([
+      ['g10', 'Enemy 3'],
+      ['pc', 'Thorin'],
+      ['g2', 'Enemy 2'],
+      ['wolf', 'Wolf 1'],
+      ['b1', 'Enemy 1'],
+    ]);
+    expect(JSON.stringify(filtered)).not.toMatch(/Goblin|Bugbear|Assassin/);
+    // Initiative order and fog leave every number with its creature.
+    const visible = { x: 2.5, y: 2.5, elevationFt: 0 };
+    const moved = encounter.combatants.map((c) => (c.id === 'fogged' ? { ...c, position: visible } : c)).reverse();
+    const later = filterEncounterForPlayers(encounterWith(moved), null, FOG, privateView({ enemyNames: 'numbered' }));
+    expect(Object.fromEntries(later.combatants.map((c) => [c.id, c.name]))).toEqual({
+      b1: 'Enemy 1',
+      g2: 'Enemy 2',
+      g10: 'Enemy 3',
+      fogged: 'Enemy 4',
+      pc: 'Thorin',
+      wolf: 'Wolf 1',
+    });
+  });
+
+  it('sends no enemy names when the DM chooses none', () => {
+    const encounter = encounterWith([
+      combatant('g1', { name: 'Goblin 1' }),
+      combatant('pc', { side: 'player', name: 'Thorin' }),
+    ]);
+    const filtered = filterEncounterForPlayers(encounter, null, FOG, privateView({ enemyNames: 'none' }));
+    expect(filtered.combatants.map((c) => c.name)).toEqual(['', 'Thorin']);
+    expect(JSON.stringify(filtered)).not.toContain('Goblin');
+  });
+
   it('sends the creature type icon of shown library creatures only', () => {
     const goblin = { area: 'content' as const, id: 'goblin' };
     const encounter = encounterWith([combatant('goblin', { creature: goblin }), combatant('pc', { side: 'player' })]);
     const [shown, pc] = filterEncounterForPlayers(encounter, null, FOG, {
-      showTurnOrder: false,
-      standees: true,
+      ...privateView({}),
+      diagonalRule: '5-10-5',
       tokenOf: () => null,
       typeIconOf: (c) => (c.creature ? 'humanoid' : null),
     }).combatants;
     expect(shown).toMatchObject({ id: 'goblin', typeIcon: 'humanoid' });
     expect(pc).not.toHaveProperty('typeIcon');
     expect(filterEncounterForPlayers(encounter, null, FOG).combatants[0]).not.toHaveProperty('typeIcon');
+    expect(
+      filterEncounterForPlayers(encounter, null, FOG, { ...privateView({}), diagonalRule: '5-10-5' }).diagonalRule,
+    ).toBe('5-10-5');
   });
 });
 
@@ -269,6 +402,48 @@ describe('character sheets', () => {
     expect(spells).toEqual({});
   });
 
+  it("carry the stat block's attacks and check bonuses to the own view only", () => {
+    const attack = (toHit: number) => ({
+      kind: 'melee-weapon' as const,
+      toHit,
+      reachFt: 5,
+      rangeFt: null,
+      targets: 'one target',
+      damage: [{ formula: '1d8+3', type: 'slashing' as const }],
+    });
+    const creature = {
+      ...createCreature('Thorin'),
+      kind: 'player' as const,
+      abilities: { str: 16, dex: 12, con: 14, int: 10, wis: 10, cha: 8 },
+      savingThrows: { str: 5 },
+      skills: { athletics: 5 },
+      actions: [
+        { name: 'Longsword', description: '', attack: attack(5) },
+        { name: 'Second Wind', description: '', attack: null },
+      ],
+      bonusActions: [{ name: 'Dagger', description: '', attack: attack(3) }],
+    };
+    const thorin = combatant('thorin', { side: 'player' });
+    const sheet = playerSheet(thorin, creature);
+    expect(sheet.attacks?.map((a) => [a.name, a.toHit, a.bonusAction])).toEqual([
+      ['Longsword', 5, false],
+      ['Dagger', 3, true],
+    ]);
+    expect(sheet.checks?.saves).toMatchObject({ str: 5, dex: 1 });
+    expect(sheet.checks?.skills).toMatchObject({ athletics: 5, stealth: 1 });
+    expect(playerSheet(thorin, null)).not.toHaveProperty('attacks');
+    const shared = filterEncounterForPlayers(
+      encounterWith([thorin, combatant('elara', { side: 'player' })]),
+      null,
+      null,
+    );
+    expect(shared).not.toHaveProperty('sheet');
+    for (const c of shared.combatants) {
+      expect(c).not.toHaveProperty('attacks');
+      expect(c).not.toHaveProperty('checks');
+    }
+  });
+
   it('carry the library texts of the spells they name', () => {
     const creature = { ...createCreature('Awen'), kind: 'player' as const };
     const base = characterDetails(creature, undefined, new Map()).sheet;
@@ -299,6 +474,60 @@ describe('character sheets', () => {
     expect(sheet).toBe(stored);
     expect(Object.keys(spells)).toEqual(['aid']);
     expect(spells.aid).toMatchObject({ school: 'Abjuration', description: 'Bolsters allies.' });
+  });
+
+  it('carry the texts of their own items for their player; other views and the DM copy get none', () => {
+    const creature = { ...createCreature('Awen'), kind: 'player' as const };
+    const base = characterDetails(creature, undefined, new Map()).sheet;
+    const state = { quantity: 1, equipped: false, attuned: false };
+    const carried = (name: string, item: string | null) => ({ name, item, ...state });
+    const stored = { ...base, inventory: [carried('Cloak', 'cloak'), carried('Lost', 'gone'), carried('Rope', null)] };
+    const item = (id: string, name: string, description: string): Item => ({
+      id,
+      name,
+      type: 'Wondrous item',
+      rarity: 'Uncommon',
+      attunement: 'yes',
+      cost: '50 gp',
+      weight: '1 lb.',
+      source: 'SRD',
+      createdAt: null,
+      updatedAt: null,
+      description,
+    });
+    const library = new Map([
+      ['cloak', item('cloak', 'Cloak of Elvenkind', 'Hides the wearer.')],
+      ['srd-rope', item('srd-rope', 'rope', 'Holds 500 pounds.')],
+      ['ring', item('ring', 'Ring', 'Never carried.')],
+    ]);
+    const { items } = characterDetails(creature, stored, new Map(), library);
+    // By library id, else by name; never an item the character does not carry.
+    expect(Object.keys(items ?? {})).toEqual(['Cloak', 'Rope']);
+    expect(items?.Cloak).toEqual({
+      type: 'Wondrous item',
+      rarity: 'Uncommon',
+      attunement: 'yes',
+      description: 'Hides the wearer.',
+    });
+    expect(characterDetails(creature, stored, new Map())).not.toHaveProperty('items');
+    // What every update and every other view carries holds no library text.
+    const awen = combatant('awen', { side: 'player' });
+    const shared = filterEncounterForPlayers(encounterWith([awen, combatant('elara', { side: 'player' })]), null, null);
+    expect(JSON.stringify([shared, playerSheet(awen, creature)])).not.toContain('Hides the wearer');
+  });
+
+  it('tell the exhaustion level to the own view only; other views get just the condition', () => {
+    const tired = combatant('thorin', { side: 'player', conditions: ['exhaustion'], exhaustionLevel: 2 });
+    expect(playerSheet(tired, null).exhaustion).toBe(2);
+    const untold = combatant('thorin', { side: 'player', conditions: ['exhaustion'] });
+    expect(playerSheet(untold, null).exhaustion).toBe(1);
+    expect(playerSheet(combatant('elara', { side: 'player', conditions: ['prone'] }), null)).not.toHaveProperty(
+      'exhaustion',
+    );
+    const shared = filterEncounterForPlayers(encounterWith([tired]), null, null);
+    expect(shared.combatants[0]).toMatchObject({ conditions: ['exhaustion'] });
+    expect(JSON.stringify(shared)).not.toContain('exhaustionLevel');
+    expect(shared.combatants[0]).not.toHaveProperty('exhaustion');
   });
 });
 

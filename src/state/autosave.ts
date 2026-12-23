@@ -1,3 +1,4 @@
+import type { BattleMap } from '@/core/model';
 import { useAppStore } from './appStore';
 import { useEditorStore } from './editorStore';
 import { useEncounterStore } from './encounterStore';
@@ -40,8 +41,21 @@ export const flushEncounter = serialized(async () => {
 });
 
 /**
- * Saves the open map and encounter a short while after the last change.
- * Returns a function that stops autosaving after flushing pending changes.
+ * Writes the map Play changed (regions that are part of the place) into its document. The map is taken now,
+ * not when its turn in the queue comes: the encounter may be closed by then.
+ */
+const savePlayMap = (() => {
+  let queue: Promise<void> = Promise.resolve();
+  return (map: BattleMap): Promise<void> => {
+    const run = queue.then(async () => void (await useAppStore.getState().repository.save('map', map)));
+    queue = run.catch(() => undefined);
+    return run;
+  };
+})();
+
+/**
+ * Saves the open map and encounter a short while after the last change, and the map Play plays on at once
+ * when Play changes it. Returns a function that stops autosaving after flushing pending changes.
  */
 export function startAutosave(): () => Promise<void> {
   let mapTimer: number | undefined;
@@ -62,9 +76,14 @@ export function startAutosave(): () => Promise<void> {
     }
   });
 
+  const stopPlayMap = useEncounterStore.subscribe((s, prev) => {
+    if (s.mapRevision !== prev.mapRevision && s.map) savePlayMap(s.map).catch(reportError);
+  });
+
   return async () => {
     stopEditor();
     stopEncounter();
+    stopPlayMap();
     window.clearTimeout(mapTimer);
     window.clearTimeout(encounterTimer);
     await Promise.all([flushMap(), flushEncounter()]);

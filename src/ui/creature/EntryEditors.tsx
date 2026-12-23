@@ -11,6 +11,7 @@ import {
 import { parseDice } from '@/core/rules/dice';
 import { useAppStore } from '@/state/appStore';
 import { CheckboxField, NumberField, SelectField, TextField } from '../components/fields';
+import { Button } from '../kit';
 import { OptionalNumberField } from './creatureFields';
 
 interface ListEditorProps<T> {
@@ -37,14 +38,14 @@ function ListEditor<T>({ title, items, onChange, create, renderItem }: ListEdito
             <button disabled={i === 0} title="Move up" aria-label="Move up" onClick={() => moveUp(i)}>
               ↑
             </button>
-            <button
-              className="danger"
-              title="Remove"
-              aria-label="Remove"
+            <Button
+              icon="trash"
+              label="Remove"
+              iconOnly
+              variant="ghost"
+              className="row-delete"
               onClick={() => onChange(items.filter((_, j) => j !== i))}
-            >
-              ✕
-            </button>
+            />
           </div>
           {renderItem(item, (next) => onChange(items.map((x, j) => (j === i ? next : x))))}
         </div>

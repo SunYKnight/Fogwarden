@@ -5,7 +5,7 @@ import { useAppStore } from '@/state/appStore';
 import { rollConcentrationSave } from '@/state/combatRules';
 import { addLog } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
-import { Button, Dialog } from '../kit';
+import { Button, Dialog, Term } from '../kit';
 import { patchCombatant } from './combatantCommands';
 import { useCreature } from './creatureLookup';
 import { useEncounterUi } from './encounterUiStore';
@@ -67,7 +67,8 @@ export function ConcentrationDialog() {
       }
     >
       <p>
-        {combatant.name} took damage while concentrating: Constitution save <strong>DC {check.dc}</strong>.
+        {combatant.name} took damage while <Term k="concentration">concentrating</Term>: Constitution save{' '}
+        <strong>DC {check.dc}</strong>.
       </p>
       {checks.length > 1 && <p className="muted small">{countOf(checks.length - 1, 'more check')} waiting.</p>}
     </Dialog>

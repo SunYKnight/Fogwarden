@@ -40,13 +40,23 @@ export function tokenNumber(name: string): string {
   );
 }
 
-/** Short text for a card without picture: initials of up to two words plus the number ("Goblin 3" → "G3"). */
+/**
+ * Name as a token shows it: notes in parentheses ("Thorin (dwarf fighter)") stay in the initiative strip, as
+ * they would make the label too long to read at map scale.
+ */
+export function tokenLabel(name: string): string {
+  const short = name
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return short === '' ? name.trim() : short;
+}
+
+/** Short text for a token without picture: initials of up to two label words plus the number ("Goblin 3" → "G3"). */
 export function tokenInitials(name: string): string {
-  const words = name
-    .trim()
-    .split(/\s+/)
-    .filter((w) => w !== '');
+  const label = tokenLabel(name);
+  const words = label.split(' ').filter((w) => w !== '');
   const letters = words.filter((w) => !/^\d+$/.test(w)).flatMap((w) => w.match(/[\p{L}\p{N}]/u) ?? []);
-  const text = letters.slice(0, 2).join('').toUpperCase() + tokenNumber(name);
+  const text = letters.slice(0, 2).join('').toUpperCase() + tokenNumber(label);
   return text === '' ? '?' : text;
 }

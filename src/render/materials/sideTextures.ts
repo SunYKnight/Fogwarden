@@ -1,135 +1,195 @@
-import { CanvasTexture, RepeatWrapping, SRGBColorSpace } from 'three';
-import type { SideMaterial } from '@/core/model';
+import { useEffect, useMemo } from 'react';
+import { DataTexture, NoColorSpace, RepeatWrapping, SRGBColorSpace, type ColorSpace, type Texture } from 'three';
+import { defaultGraphicsSettings, type AssetRef } from '@/core/model';
+import { BUILTIN_SIDES, sideLookKey, type BuiltinSide, type SideLook } from '@/core/sideLooks';
+import type { Repository } from '@/data/repository';
+import { useAppStore } from '@/state/appStore';
+import { loadImageTexture } from '../loadImageTexture';
+import { sideReliefAt } from '../textureLimits';
+import { SIDE_TEXTURE_URLS } from './textures';
 
-const SIZE = 256;
+// Walls fill a small part of the screen; larger pictures only cost memory.
+const OWN_TEXTURE_EDGE_PX = 1024;
+const BUILTIN_EDGE_PX = 512;
+const OWN_ROUGHNESS = 0.9;
 
-// Deterministic noise keeps textures identical across sessions and windows.
-function rng(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state * 1664525 + 1013904223) >>> 0;
-    return state / 0x100000000;
-  };
+/** Uniform slot: the picture swaps in place once it has loaded, without new materials or shaders. */
+interface TextureSlot {
+  value: Texture;
 }
 
-function speckle(ctx: CanvasRenderingContext2D, seed: number, count: number, alpha: number, light: boolean): void {
-  const rand = rng(seed);
-  for (let i = 0; i < count; i++) {
-    const shade = light ? 255 : 0;
-    ctx.fillStyle = `rgba(${shade},${shade},${shade},${alpha * rand()})`;
-    ctx.fillRect(rand() * SIZE, rand() * SIZE, 1 + rand() * 3, 1 + rand() * 3);
-  }
+/** What steep faces show, ready for `createProjectedMaterial`. */
+export interface SideSurface {
+  /** Equal for surfaces that render alike. */
+  key: string;
+  map: TextureSlot;
+  normalMap: TextureSlot;
+  /** False keeps the shader free of normal mapping (graphics setting, own pictures). */
+  relief: boolean;
+  /** Feet one repeat covers. */
+  sizeFt: number;
+  tint: string;
+  roughness: number;
+  metalness: number;
 }
 
-function drawBricks(ctx: CanvasRenderingContext2D, base: string, mortar: string, rows: number, cols: number): void {
-  const rand = rng(7);
-  const bh = SIZE / rows;
-  const bw = SIZE / cols;
-  ctx.fillStyle = mortar;
-  ctx.fillRect(0, 0, SIZE, SIZE);
-  for (let r = 0; r < rows; r++) {
-    const shift = r % 2 === 0 ? 0 : bw / 2;
-    for (let c = -1; c <= cols; c++) {
-      ctx.fillStyle = base;
-      ctx.globalAlpha = 0.75 + rand() * 0.25;
-      ctx.fillRect(c * bw + shift + 2, r * bh + 2, bw - 4, bh - 4);
-    }
-  }
-  ctx.globalAlpha = 1;
-}
-
-function drawStone(ctx: CanvasRenderingContext2D): void {
-  const rand = rng(11);
-  ctx.fillStyle = '#5c5a55';
-  ctx.fillRect(0, 0, SIZE, SIZE);
-  for (let i = 0; i < 46; i++) {
-    const x = rand() * SIZE;
-    const y = rand() * SIZE;
-    const r = 18 + rand() * 26;
-    const g = 110 + Math.floor(rand() * 50);
-    ctx.fillStyle = `rgb(${g},${g - 4},${g - 10})`;
-    ctx.beginPath();
-    ctx.ellipse(x, y, r, r * (0.6 + rand() * 0.4), rand() * Math.PI, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
-function drawWood(ctx: CanvasRenderingContext2D): void {
-  const rand = rng(23);
-  for (let x = 0; x < SIZE; x += 32) {
-    ctx.fillStyle = `rgb(${110 + rand() * 30},${72 + rand() * 20},${40 + rand() * 12})`;
-    ctx.fillRect(x, 0, 32, SIZE);
-    ctx.fillStyle = 'rgba(40,24,10,0.6)';
-    ctx.fillRect(x, 0, 2, SIZE);
-  }
-  for (let i = 0; i < 90; i++) {
-    ctx.fillStyle = 'rgba(60,35,15,0.25)';
-    ctx.fillRect(rand() * SIZE, rand() * SIZE, 1, 20 + rand() * 60);
-  }
-}
-
-function fill(ctx: CanvasRenderingContext2D, color: string): void {
-  ctx.fillStyle = color;
-  ctx.fillRect(0, 0, SIZE, SIZE);
-}
-
-function paint(material: SideMaterial, ctx: CanvasRenderingContext2D): void {
-  switch (material) {
-    case 'brick':
-      drawBricks(ctx, '#9a4b34', '#c9bfae', 8, 4);
-      speckle(ctx, 3, 900, 0.25, false);
-      break;
-    case 'stone':
-      drawStone(ctx);
-      speckle(ctx, 5, 1200, 0.2, false);
-      break;
-    case 'wood':
-      drawWood(ctx);
-      break;
-    case 'plaster':
-      fill(ctx, '#d8d0c0');
-      speckle(ctx, 13, 1500, 0.12, false);
-      break;
-    case 'hedge':
-      fill(ctx, '#2f5a26');
-      speckle(ctx, 17, 2500, 0.5, false);
-      speckle(ctx, 19, 1500, 0.25, true);
-      break;
-    case 'rock':
-      fill(ctx, '#77736b');
-      speckle(ctx, 29, 3000, 0.35, false);
-      speckle(ctx, 31, 1500, 0.2, true);
-      break;
-    case 'metal':
-      fill(ctx, '#8c9196');
-      speckle(ctx, 37, 600, 0.15, true);
-      break;
-    case 'projected':
-      fill(ctx, '#ffffff');
-      break;
-  }
-}
-
-const cache = new Map<SideMaterial, CanvasTexture>();
-
-/** Tileable texture for wall sides and cliffs; one repeat covers 5 ft. */
-export function sideTexture(material: SideMaterial): CanvasTexture {
-  let texture = cache.get(material);
-  if (!texture) {
-    const canvas = document.createElement('canvas');
-    canvas.width = SIZE;
-    canvas.height = SIZE;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('2D canvas is unavailable');
-    }
-    paint(material, ctx);
-    texture = new CanvasTexture(canvas);
-    texture.wrapS = RepeatWrapping;
-    texture.wrapT = RepeatWrapping;
-    texture.colorSpace = SRGBColorSpace;
-    texture.anisotropy = 4;
-    cache.set(material, texture);
-  }
+function pixel(rgb: [number, number, number], colorSpace: ColorSpace): DataTexture {
+  const texture = new DataTexture(new Uint8Array([...rgb, 255]), 1, 1);
+  texture.colorSpace = colorSpace;
+  texture.needsUpdate = true;
   return texture;
+}
+
+// Stand-ins while pictures load; a flat normal leaves the lighting alone.
+const FLAT_NORMAL = pixel([128, 128, 255], NoColorSpace);
+const WHITE = pixel([255, 255, 255], SRGBColorSpace);
+
+async function loadTiling(url: string, edgePx: number, colorSpace: ColorSpace): Promise<Texture> {
+  const texture = await loadImageTexture(url, null, edgePx);
+  texture.wrapS = RepeatWrapping;
+  texture.wrapT = RepeatWrapping;
+  texture.colorSpace = colorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+function fill(slot: TextureSlot, loading: Promise<Texture>): void {
+  loading.then((texture) => {
+    slot.value = texture;
+  }, useAppStore.getState().reportError);
+}
+
+interface BuiltinSlots {
+  map: TextureSlot;
+  normalMap: TextureSlot;
+  normalRequested: boolean;
+}
+
+// Kept for the life of the window: a dozen small pictures shared by all maps.
+const builtins = new Map<BuiltinSide, BuiltinSlots>();
+
+function builtinSlots(side: BuiltinSide, relief: boolean): BuiltinSlots {
+  let slots = builtins.get(side);
+  if (!slots) {
+    const info = BUILTIN_SIDES[side];
+    const rgb = [1, 3, 5].map((i) => parseInt(info.color.slice(i, i + 2), 16)) as [number, number, number];
+    slots = { map: { value: pixel(rgb, SRGBColorSpace) }, normalMap: { value: FLAT_NORMAL }, normalRequested: false };
+    fill(slots.map, loadTiling(SIDE_TEXTURE_URLS[side].color, BUILTIN_EDGE_PX, SRGBColorSpace));
+    builtins.set(side, slots);
+  }
+  if (relief && !slots.normalRequested) {
+    slots.normalRequested = true;
+    fill(slots.normalMap, loadTiling(SIDE_TEXTURE_URLS[side].normal, BUILTIN_EDGE_PX, NoColorSpace));
+  }
+  return slots;
+}
+
+interface OwnEntry {
+  slot: TextureSlot;
+  refs: number;
+  loading: boolean;
+  texture: Texture | null;
+}
+
+const ownCaches = new WeakMap<Repository, Map<string, OwnEntry>>();
+
+/** Entries stay for the life of the repository: surfaces handed out keep pointing at their slot. */
+function ownEntry(repository: Repository, area: AssetRef['area'], path: string): OwnEntry {
+  const cache = ownCaches.get(repository) ?? new Map<string, OwnEntry>();
+  const key = `${area}:${path}`;
+  const entry = cache.get(key) ?? { slot: { value: WHITE }, refs: 0, loading: false, texture: null };
+  cache.set(key, entry);
+  ownCaches.set(repository, cache);
+  return entry;
+}
+
+function acquireOwn(repository: Repository, ref: AssetRef): void {
+  const entry = ownEntry(repository, ref.area, ref.path);
+  entry.refs += 1;
+  if (!entry.texture && !entry.loading) {
+    entry.loading = true;
+    repository.storage
+      .assetUrl(ref)
+      .then((url) => loadTiling(url, OWN_TEXTURE_EDGE_PX, SRGBColorSpace))
+      .then((texture) => {
+        if (entry.refs > 0) {
+          entry.texture = texture;
+          entry.slot.value = texture;
+        } else {
+          texture.dispose();
+        }
+      }, useAppStore.getState().reportError)
+      .finally(() => {
+        entry.loading = false;
+      });
+  }
+}
+
+function releaseOwn(repository: Repository, ref: AssetRef): void {
+  const entry = ownEntry(repository, ref.area, ref.path);
+  entry.refs -= 1;
+  if (entry.refs === 0 && entry.texture) {
+    // A disposed texture still bound would re-upload its closed bitmap.
+    entry.slot.value = WHITE;
+    entry.texture.dispose();
+    entry.texture = null;
+  }
+}
+
+/**
+ * Pictures and tiling of a look, null for the projected battlemap. Built-in pictures load once per window;
+ * the DM's own pictures are shared by everything showing them and freed with the last user. The surface
+ * object changes only when the look renders differently, so materials are not rebuilt per sync message.
+ */
+export function useSideSurface(look: SideLook): SideSurface | null {
+  const repository = useAppStore((s) => s.repository);
+  // Player windows load no settings and keep the defaults.
+  const textureSizePx =
+    useAppStore((s) => s.settings?.graphics.textureSizePx) ?? defaultGraphicsSettings().textureSizePx;
+  const relief = sideReliefAt(textureSizePx);
+  const { material, texture } = look;
+  const area = texture?.asset.area;
+  const path = texture?.asset.path;
+  const key = sideLookKey(look);
+
+  useEffect(() => {
+    const ref = area && path ? { area, path } : null;
+    if (ref) acquireOwn(repository, ref);
+    return () => {
+      if (ref) releaseOwn(repository, ref);
+    };
+  }, [repository, area, path]);
+
+  return useMemo(() => {
+    let surface: SideSurface | null = null;
+    if (texture) {
+      const { slot } = ownEntry(repository, texture.asset.area, texture.asset.path);
+      surface = {
+        key,
+        map: slot,
+        normalMap: { value: FLAT_NORMAL },
+        relief: false,
+        sizeFt: texture.sizeFt,
+        tint: texture.tint,
+        roughness: OWN_ROUGHNESS,
+        metalness: 0,
+      };
+    } else if (material !== 'projected') {
+      const { sizeFt, roughness, metalness } = BUILTIN_SIDES[material];
+      const slots = builtinSlots(material, relief);
+      surface = {
+        key: `${key}:${relief}`,
+        map: slots.map,
+        normalMap: slots.normalMap,
+        relief,
+        sizeFt,
+        tint: '#ffffff',
+        roughness,
+        metalness,
+      };
+    }
+    return surface;
+    // `key` covers every field of the look that the surface reads.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repository, key, relief]);
 }

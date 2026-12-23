@@ -1,7 +1,8 @@
 import type { Patch } from 'immer';
 
 export type HistoryEntry =
-  | { kind: 'patches'; label: string; patches: Patch[]; inverse: Patch[] }
+  /** `scope: 'map'` in Play's history: patches of the encounter's map instead of the encounter. */
+  | { kind: 'patches'; label: string; patches: Patch[]; inverse: Patch[]; scope?: 'map' }
   | { kind: 'terrain'; label: string; before: Float32Array; after: Float32Array };
 
 const MAX_ENTRIES = 40;

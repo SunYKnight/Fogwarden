@@ -3,7 +3,6 @@ import { AUDIO_ACCEPT, mediaTitle } from '@/core/atmosphere/media';
 import {
   OPENING_KINDS,
   REGION_KINDS,
-  SIDE_MATERIALS,
   lightLevelSchema,
   openingStateSchema,
   type MapLight,
@@ -13,10 +12,20 @@ import {
   type Room,
   type Wall,
 } from '@/core/model';
+import { roofChoice, wallChoice } from '@/core/sideLooks';
 import { useAppStore } from '@/state/appStore';
 import { useEditorStore } from '@/state/editorStore';
 import { CheckboxField, ColorField, NumberField, SelectField, SliderField } from '@/ui/components/fields';
+import { SidePicker } from '@/ui/components/SidePicker';
 import { Button } from '@/ui/kit';
+import { useOwnTextures } from './ownTextures';
+
+/** What a wall top shows; the battlemap keeps the top view as drawn. */
+export const WALL_TOPS = ['projected', 'side'] as const;
+export const WALL_TOP_LABEL: Record<(typeof WALL_TOPS)[number], string> = {
+  projected: 'Battlemap',
+  side: 'Same as sides',
+};
 
 /** Field changes carry an undo label so tool templates and documents can share the editors. */
 type Change<T> = (label: string, patch: Partial<T>) => void;
@@ -38,6 +47,7 @@ export const OPENING_DEFAULTS: Record<Opening['kind'], Pick<Opening, 'widthFt' |
 export const REGION_COLORS: Record<Region['kind'], string> = {
   light: '#f2c94c',
   difficult: '#a0522d',
+  obscured: '#cfd6dd',
   water: '#3d8bfd',
   hazard: '#e74c3c',
   note: '#9b59b6',
@@ -134,6 +144,7 @@ function NullableNumberField(props: {
 }
 
 export function WallFields({ value, onChange }: { value: WallTemplate; onChange: Change<WallTemplate> }) {
+  const own = useOwnTextures();
   return (
     <>
       <NumberField
@@ -159,11 +170,19 @@ export function WallFields({ value, onChange }: { value: WallTemplate; onChange:
         fallback={0}
         onChange={(baseFt) => onChange('Wall base', { baseFt })}
       />
-      <SelectField
+      <SidePicker
         label="Material"
-        value={value.material}
-        options={SIDE_MATERIALS}
-        onChange={(material) => onChange('Wall material', { material })}
+        value={wallChoice(value)}
+        own={own}
+        title="What the wall's sides show in 3D"
+        onChange={({ material, texture }) => onChange('Wall material', { material, texture })}
+      />
+      <SelectField
+        label="Top"
+        value={value.top ?? 'projected'}
+        options={WALL_TOPS}
+        format={(top) => WALL_TOP_LABEL[top]}
+        onChange={(top) => onChange('Wall top', { top })}
       />
       <CheckboxField
         label="Blocks sight"
@@ -233,6 +252,7 @@ export function OpeningFields({ value, onChange }: { value: OpeningTemplate; onC
 }
 
 export function RoomFields({ value, onChange }: { value: RoomTemplate; onChange: Change<RoomTemplate> }) {
+  const own = useOwnTextures();
   return (
     <>
       <NullableNumberField
@@ -251,11 +271,13 @@ export function RoomFields({ value, onChange }: { value: RoomTemplate; onChange:
         onChange={(ceilingFt) => onChange('Room ceiling', { ceilingFt })}
       />
       <CheckboxField label="Roof" value={value.roof} onChange={(roof) => onChange('Room roof', { roof })} />
-      <SelectField
+      <SidePicker
         label="Roof material"
-        value={value.roofMaterial}
-        options={SIDE_MATERIALS}
-        onChange={(roofMaterial) => onChange('Roof material', { roofMaterial })}
+        value={roofChoice(value)}
+        own={own}
+        onChange={({ material, texture }) =>
+          onChange('Roof material', { roofMaterial: material, roofTexture: texture })
+        }
       />
     </>
   );

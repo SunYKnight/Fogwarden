@@ -1,6 +1,7 @@
 import { bytesToBase64 } from '@/core/binary';
 import { DiceError } from '@/core/rules/dice';
 import {
+  defaultPlayerPrivacy,
   PARTY_VIEW,
   type BattleMap,
   type CharacterSheet,
@@ -8,16 +9,19 @@ import {
   type PlayerFeatures,
   type PlayerSheetOverlay,
 } from '@/core/model';
+import type { Item } from '@/core/items';
 import type { Spell } from '@/core/spells';
 import { viewFog, type FogCells, type FogSources } from '@/core/vision/fog';
 import { useFogViewStore } from '@/render/fog/fogViewStore';
 import { useAppStore } from '@/state/appStore';
+import { missingInitiative } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
 import { combatantToken, useLibraryStore, type ShownListing } from '@/state/libraryStore';
 import { usePingStore } from '@/state/pingStore';
 import { combatantTypeIcon, findCreature } from '@/ui/encounter/creatureLookup';
 import { useDmCameraStore } from './cameraStore';
 import { playerChatLines } from './chat';
+import { setConnectedViews } from './connectedViews';
 import { useHandoutStore } from './handoutStore';
 import { ensurePlayerData, onPlayerNotice, usePlayerDataStore } from './playerData';
 import { usePlayerViewStore } from './playerViewStore';
@@ -75,6 +79,7 @@ function featureFlags(features: PlayerFeatures): Partial<PlayerEncounter> {
     ...(features.sharedRolls && { sharedRolls: true as const }),
     ...(features.playerNotes && { notes: true as const }),
     ...(features.sheetEdits !== 'off' && { sheetEdits: features.sheetEdits }),
+    ...(features.selfEffects !== 'off' && { selfEffects: features.selfEffects }),
   };
 }
 
@@ -126,6 +131,8 @@ export function startDmPublisher(transports: DmTransport[]): () => void {
     sheets: Record<string, CharacterSheet> | null;
     spells: ShownListing<'spell'> | null;
     spellsById: Map<string, Spell>;
+    items: ShownListing<'item'> | null;
+    itemsById: Map<string, Item>;
     byCreature: WeakMap<Creature, Details>;
     // The player's changes merged once per overlay and library sheet.
     byOverlay: WeakMap<PlayerSheetOverlay, { base: Details; merged: Details }>;
@@ -133,6 +140,8 @@ export function startDmPublisher(transports: DmTransport[]): () => void {
     sheets: null,
     spells: null,
     spellsById: new Map(),
+    items: null,
+    itemsById: new Map(),
     byCreature: new WeakMap(),
     byOverlay: new WeakMap(),
   };
@@ -173,18 +182,25 @@ export function startDmPublisher(transports: DmTransport[]): () => void {
 
   const detailsOf = (creature: Creature, overlay: PlayerSheetOverlay | undefined): Details => {
     const { characterSheets, listings } = useLibraryStore.getState();
-    if (detailsMemo.sheets !== characterSheets || detailsMemo.spells !== listings.spell) {
+    const stale =
+      detailsMemo.sheets !== characterSheets ||
+      detailsMemo.spells !== listings.spell ||
+      detailsMemo.items !== listings.item;
+    if (stale) {
       detailsMemo = {
         sheets: characterSheets,
         spells: listings.spell,
         spellsById: new Map(listings.spell.entries.map((e) => [e.ref.id, e.doc])),
+        items: listings.item,
+        itemsById: new Map(listings.item.entries.map((e) => [e.ref.id, e.doc])),
         byCreature: new WeakMap(),
         byOverlay: new WeakMap(),
       };
     }
     let details = detailsMemo.byCreature.get(creature);
     if (!details) {
-      const content = characterDetails(creature, characterSheets[creature.id], detailsMemo.spellsById);
+      const { spellsById, itemsById } = detailsMemo;
+      const content = characterDetails(creature, characterSheets[creature.id], spellsById, itemsById);
       details = { content, json: JSON.stringify(content) };
       detailsMemo.byCreature.set(creature, details);
     }
@@ -217,7 +233,10 @@ export function startDmPublisher(transports: DmTransport[]): () => void {
     const last = sent.get(view);
     const detailsJson = details?.json ?? 'null';
     const revision = last && last.detailsJson === detailsJson ? last.detailsRevision : ++detailsRevision;
-    const ownMoves = encounter?.playersMoveTokens ? (settings?.diagonalRule ?? '5-5-5') : undefined;
+    const diagonalRule = settings?.diagonalRule ?? '5-5-5';
+    const ownMoves = encounter?.playersMoveTokens ? diagonalRule : undefined;
+    const waiting = own && encounter && missingInitiative(encounter).some((c) => c.id === own.id);
+    const askInitiative = waiting ? { askInitiative: true as const } : {};
     const sheet = own && {
       ...playerSheet(own, creature, overlay?.hitDiceUsed),
       ...(details && { details: { revision } }),
@@ -226,10 +245,12 @@ export function startDmPublisher(transports: DmTransport[]): () => void {
       ...filterEncounterForPlayers(encounter, map, fog, {
         showTurnOrder: usePlayerViewStore.getState().showTurnOrder,
         standees: settings?.tokenStandees ?? true,
+        diagonalRule,
+        privacy: settings?.playerPrivacy ?? defaultPlayerPrivacy(),
         tokenOf: (c) => combatantToken(c, library),
         typeIconOf: (c) => combatantTypeIcon(c.creature),
       }),
-      ...(own && { sheet, ownMoves, ...featureFlags(links.features) }),
+      ...(own && { sheet, ownMoves, ...featureFlags(links.features), ...askInitiative }),
     };
     const chat = encounter && view !== PARTY_VIEW ? playerChatLines(encounter.chat, view, links.features) : [];
     const notes =
@@ -333,6 +354,7 @@ export function startDmPublisher(transports: DmTransport[]): () => void {
           sent.delete(view);
         }
       }
+      setConnectedViews(active);
     });
 
   const unsubscribers = [
@@ -396,5 +418,6 @@ export function startDmPublisher(transports: DmTransport[]): () => void {
     for (const unsubscribe of unsubscribers) {
       unsubscribe();
     }
+    setConnectedViews([]);
   };
 }

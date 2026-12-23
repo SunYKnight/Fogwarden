@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { sheetEditTarget, type PendingSheetEdit, type PlayerSheetOverlay, type SheetEdit } from '@/core/model';
+import { sheetEditTarget, type PendingSheetEdit, type PlayerChange, type PlayerSheetOverlay } from '@/core/model';
 import { useAppStore } from '@/state/appStore';
 
 /** A player's sheet edit waiting for the DM in 'approve' mode, with the view it came from. */
@@ -192,8 +192,8 @@ export function takeSheetEdit(id: string): PendingViewEdit | undefined {
   return taken;
 }
 
-/** `settles`: the sheet edit the notice answers for good (accepted, declined, refused or withdrawn). */
-type NoticeSender = (view: string, text: string, settles?: SheetEdit) => void;
+/** `settles`: the change the notice answers for good (accepted, declined, refused or withdrawn). */
+type NoticeSender = (view: string, text: string, settles?: PlayerChange) => void;
 const noticeSenders = new Set<NoticeSender>();
 
 /** Lets a publisher deliver `notice` messages that arise outside a player's request, e.g. a DM's approval. */
@@ -204,7 +204,7 @@ export function onPlayerNotice(send: NoticeSender): () => void {
   };
 }
 
-export function sendPlayerNotice(view: string, text: string, settles?: SheetEdit): void {
+export function sendPlayerNotice(view: string, text: string, settles?: PlayerChange): void {
   for (const send of noticeSenders) {
     send(view, text, settles);
   }

@@ -7,15 +7,17 @@ import {
   confirmRemoveFromEncounter,
   removeFromMap,
   rollInitiativeFor,
+  setCarriedLight,
   setHidden,
   toggleCondition,
+  TORCH,
 } from './combatantCommands';
 import { startPlacing, useEncounterUi } from './encounterUiStore';
 
 // Conditions a DM toggles most mid-fight; the rest live in the creature dock.
 const QUICK_CONDITIONS: Condition[] = ['prone', 'poisoned', 'frightened', 'restrained', 'unconscious'];
 
-/** Context menu of a combatant (token right-click or initiative strip row); selects it as well. */
+/** Context menu of a combatant (token right-click or initiative strip row); selects it unless targeting. */
 export function openCombatantMenu(id: string, x: number, y: number): void {
   const { encounter, map, select } = useEncounterStore.getState();
   const c = encounter?.combatants.find((m) => m.id === id);
@@ -37,8 +39,11 @@ export function openCombatantMenu(id: string, x: number, y: number): void {
       run: () => useEncounterUi.setState({ hpPrompt: { combatantId: id, change: 'heal' } }),
     },
     ...conditionItems,
-    { label: 'More conditions…', run: () => useEncounterUi.setState({ dockCollapsed: false }) },
+    { label: 'More conditions…', run: () => useEncounterUi.setState({ dockCollapsed: false, dockTab: 'effects' }) },
     { label: 'Roll initiative', icon: 'dice', run: () => rollInitiativeFor([id]) },
+    c?.light
+      ? { label: `Put out ${c.light.name.toLowerCase()}`, icon: 'light', run: () => setCarriedLight(id, null) }
+      : { label: 'Light a torch', icon: 'light', run: () => setCarriedLight(id, TORCH) },
     c?.hiddenFromPlayers
       ? { label: 'Show to players', icon: 'eye', run: () => setHidden(id, false) }
       : { label: 'Hide from players', icon: 'eyeOff', run: () => setHidden(id, true) },
@@ -53,7 +58,8 @@ export function openCombatantMenu(id: string, x: number, y: number): void {
     },
   ];
   if (c) {
-    select(id);
+    // The attacker's dock stays while its attack waits for a target.
+    if (!useEncounterUi.getState().targeting) select(id);
     openContextMenu(x, y, items);
   }
 }

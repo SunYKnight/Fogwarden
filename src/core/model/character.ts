@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { idSchema } from './common';
-import { abilitySchema, skillSchema } from './creature';
+import { abilitySchema, conditionSchema, skillSchema } from './creature';
 import { deathSavesSchema } from './encounter';
 
 /**
@@ -194,26 +194,56 @@ export const sheetEditSchema = z.discriminatedUnion('field', [
 /** A sheet value a player may change, with its new value. */
 export type SheetEdit = z.infer<typeof sheetEditSchema>;
 
-/** Which value an edit changes, e.g. `slotsUsed:2`; a newer edit of the same value replaces a waiting one. */
-export function sheetEditTarget(edit: SheetEdit): string {
-  const part = 'level' in edit ? edit.level : 'index' in edit ? edit.index : 'coin' in edit ? edit.coin : '';
+/** What a player may say a concentration is on, e.g. a spell name. */
+export const SELF_EFFECT_SPELL_MAX = 40;
+
+/** A condition or concentration players set on their own character; spell text only names it in the log. */
+export const selfEffectSchema = z.discriminatedUnion('field', [
+  z.strictObject({ field: z.literal('condition'), condition: conditionSchema, value: z.boolean() }),
+  z.strictObject({
+    field: z.literal('concentration'),
+    spell: z.string().max(SELF_EFFECT_SPELL_MAX),
+    value: z.boolean(),
+  }),
+]);
+export type SelfEffect = z.infer<typeof selfEffectSchema>;
+
+/** What waits in a player's queue for the DM: a sheet edit or a condition or concentration of their own. */
+export const playerChangeSchema = z.discriminatedUnion('field', [
+  ...sheetEditSchema.options,
+  ...selfEffectSchema.options,
+]);
+export type PlayerChange = z.infer<typeof playerChangeSchema>;
+
+/** Which value a change sets, e.g. `slotsUsed:2`; a newer change of the same value replaces a waiting one. */
+export function sheetEditTarget(edit: PlayerChange): string {
+  const part =
+    'level' in edit
+      ? edit.level
+      : 'index' in edit
+        ? edit.index
+        : 'coin' in edit
+          ? edit.coin
+          : 'condition' in edit
+            ? edit.condition
+            : '';
   return `${edit.field}:${part}`;
 }
 
-export const PLAYER_PENDING_SCHEMA_VERSION = 1;
+export const PLAYER_PENDING_SCHEMA_VERSION = 2;
 
-/** A player's sheet edit waiting for the DM in 'approve' mode. */
+/** A player's change waiting for the DM in 'approve' mode. */
 export const pendingSheetEditSchema = z.object({
   id: idSchema,
-  edit: sheetEditSchema,
-  /** What the edit does, e.g. "Thorin: HP 12 → 7". */
+  edit: playerChangeSchema,
+  /** What the change does, e.g. "Thorin: HP 12 → 7". */
   text: z.string(),
   /** The value the player saw, as JSON; a different current value means the DM changed it meanwhile. */
   before: z.string(),
 });
 export type PendingSheetEdit = z.infer<typeof pendingSheetEditSchema>;
 
-/** The edits of one player waiting for the DM, oldest first: `campaigns/<id>/players/<view>/pending.json`. */
+/** The changes of one player waiting for the DM, oldest first: `campaigns/<id>/players/<view>/pending.json`. */
 export const playerPendingSchema = z.object({
   schema: z.literal('player-pending'),
   version: z.number().int().positive(),

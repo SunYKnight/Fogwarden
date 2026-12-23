@@ -12,11 +12,17 @@ import { GizmoModeButtons } from './propTool';
 type PanelProps = { id: string };
 type SelectionKind = NonNullable<Selection>['kind'];
 
+/** The selected wall and those gathered around it with Shift+click. */
+function wallGroup(id: string): string[] {
+  return [id, ...useEditorStore.getState().alsoWalls];
+}
+
 function deleteWall(id: string): void {
   const editor = useEditorStore.getState();
-  editor.edit('Delete wall', (d) => {
-    d.walls = d.walls.filter((w) => w.id !== id);
-    d.openings = d.openings.filter((o) => o.wallId !== id);
+  const ids = wallGroup(id);
+  editor.edit(ids.length > 1 ? 'Delete walls' : 'Delete wall', (d) => {
+    d.walls = d.walls.filter((w) => !ids.includes(w.id));
+    d.openings = d.openings.filter((o) => !ids.includes(o.wallId));
   });
   editor.select(null);
 }
@@ -126,41 +132,46 @@ function splitWall(wall: Wall, vertex: number): void {
 function WallPanel({ id }: PanelProps) {
   const wall = useEditorStore((s) => s.map?.walls.find((w) => w.id === id));
   const vertex = useEditorStore((s) => (s.selection?.id === id ? s.selection.vertex : null));
+  const also = useEditorStore((s) => s.alsoWalls.length);
   const ring = wall ? wall.closed && wall.points.length > 2 : false;
   const canSplit = wall !== undefined && vertex !== null && (ring || (vertex > 0 && vertex < wall.points.length - 1));
   return wall ? (
     <div className="panel">
-      <h2>Wall</h2>
+      <h2>{also > 0 ? `${also + 1} walls` : 'Wall'}</h2>
       <p className="muted">
-        {wall.points.length} points, {ring ? 'closed' : 'open'}
+        {also > 0
+          ? 'Changes apply to all of them; the values shown are the first wall’s.'
+          : `${wall.points.length} points, ${ring ? 'closed' : 'open'}`}
       </p>
       <WallFields
         value={wall}
         onChange={(label, patch) =>
-          editItem(
-            label,
-            (d) => d.walls,
-            id,
-            (w) => Object.assign(w, patch),
-          )
+          useEditorStore.getState().edit(label, (d) => {
+            const ids = wallGroup(id);
+            for (const member of d.walls.filter((w) => ids.includes(w.id))) {
+              Object.assign(member, patch);
+            }
+          })
         }
       />
-      <VertexEditor
-        kind="wall"
-        id={id}
-        points={wall.points}
-        onMove={(i, p) =>
-          editItem(
-            'Move vertex',
-            (d) => d.walls,
-            id,
-            (w) => void (w.points[i] = p),
-          )
-        }
-      />
+      {also === 0 && (
+        <VertexEditor
+          kind="wall"
+          id={id}
+          points={wall.points}
+          onMove={(i, p) =>
+            editItem(
+              'Move vertex',
+              (d) => d.walls,
+              id,
+              (w) => void (w.points[i] = p),
+            )
+          }
+        />
+      )}
       <div className="row">
         <button
-          disabled={!canSplit}
+          disabled={!canSplit || also > 0}
           title={
             ring ? 'Opens the closed wall at the selected vertex' : 'Splits the wall in two at the selected vertex'
           }
@@ -169,7 +180,7 @@ function WallPanel({ id }: PanelProps) {
           Split at vertex
         </button>
         <button
-          disabled={ring || wall.points.length < 3}
+          disabled={ring || wall.points.length < 3 || also > 0}
           onClick={() =>
             editItem(
               'Close wall',

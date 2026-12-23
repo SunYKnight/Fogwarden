@@ -6,3 +6,4 @@ export { ContextMenuHost, Popover, openContextMenu, type MenuItem } from './Popo
 export { EmptyState, Section, StatusBar, Tabs, type TabSpec } from './Section';
 export { ShortcutHost, useShortcuts, type Shortcut } from './shortcuts';
 export { ToastHost } from './Toasts';
+export { Term, conditionRule } from './Term';

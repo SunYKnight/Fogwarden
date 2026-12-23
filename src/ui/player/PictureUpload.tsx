@@ -7,7 +7,7 @@ import {
   playerUploadTarget,
   sniffPicture,
 } from '@/sync/relayApi';
-import { Icon } from '../kit';
+import { Button, Icon, Popover } from '../kit';
 
 /** Where a browser player's link uploads: the LAN server or the relay that served the page. */
 export interface UploadTarget {
@@ -35,8 +35,10 @@ function sendPicture(target: UploadTarget, file: File, onProgress: (share: numbe
 }
 
 /**
- * "Upload picture" on a character's own link: a PNG, JPEG or WebP goes to the DM, who decides whether anyone
+ * "Send picture" on a character's own link: a PNG, JPEG or WebP goes to the DM, who decides whether anyone
  * ever sees it. The same checks as the server's run first, so a wrong file is explained without sending it.
+ * A "More" menu for the sheet header, since a bare upload icon beside the name says nothing; progress and the
+ * answer wrap onto a line of their own below it.
  */
 export function PictureUpload({ target }: { target: UploadTarget }) {
   const input = useRef<HTMLInputElement>(null);
@@ -65,9 +67,29 @@ export function PictureUpload({ target }: { target: UploadTarget }) {
 
   return (
     <div className="picture-upload">
-      <button disabled={progress !== null} onClick={() => input.current?.click()}>
-        <Icon name="upload" /> Upload picture
-      </button>
+      <Popover
+        label="More"
+        trigger={(open, toggle) => (
+          <Button icon="more" label="More" iconOnly variant="ghost" active={open} onClick={toggle} />
+        )}
+      >
+        {(close) => (
+          <div role="menu" aria-label="More">
+            <button
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              disabled={progress !== null}
+              onClick={() => {
+                close();
+                input.current?.click();
+              }}
+            >
+              <Icon name="upload" size={16} /> Send picture
+            </button>
+          </div>
+        )}
+      </Popover>
       <input
         ref={input}
         type="file"
@@ -79,8 +101,17 @@ export function PictureUpload({ target }: { target: UploadTarget }) {
           e.target.value = '';
         }}
       />
-      {progress !== null && <progress max={1} value={progress} aria-label="Upload progress" />}
-      {message && <div className={message.error ? 'error-text' : 'muted small'}>{message.text}</div>}
+      {(progress !== null || message) && (
+        <div className="picture-upload-status">
+          {progress !== null && <progress max={1} value={progress} aria-label="Upload progress" />}
+          {message && (
+            <span className={message.error ? 'error-text' : 'muted small'} role="status">
+              {message.text}
+            </span>
+          )}
+          {message && <Button icon="close" label="Dismiss" iconOnly variant="ghost" onClick={() => setMessage(null)} />}
+        </div>
+      )}
     </div>
   );
 }

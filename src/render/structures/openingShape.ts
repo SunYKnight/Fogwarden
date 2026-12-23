@@ -1,6 +1,7 @@
 import { MeshStandardMaterial } from 'three';
-import type { Opening, OpeningKind, SideMaterial, Wall } from '@/core/model';
+import type { Opening, OpeningKind, Wall } from '@/core/model';
 import { distance2, lerp2, wallBaseAt, type WallPiece } from '@/core/geometry/walls';
+import { wallChoice, type SideChoice } from '@/core/sideLooks';
 import type { HeightField } from '@/core/terrain/heightfield';
 
 // Flat wall tops show the battlemap line, steeper faces the material.
@@ -23,9 +24,9 @@ export const GLASS = new MeshStandardMaterial({
 });
 export const IRON = new MeshStandardMaterial({ name: 'Iron', color: '#3a3d42', metalness: 0.7, roughness: 0.5 });
 
-/** Secret doors wear the wall's material so they blend in once opened too. */
-export function openingFillSide(opening: Opening, wall: Wall): SideMaterial {
-  return opening.secret ? wall.material : 'wood';
+/** Secret doors wear the wall's look so they blend in once opened too. */
+export function openingFillChoice(opening: Opening, wall: Wall): SideChoice {
+  return opening.secret ? wallChoice(wall) : { material: 'wood', texture: null };
 }
 
 /** `fill`: door leaf in wood or the wall's material; `hit`: invisible pick box. */

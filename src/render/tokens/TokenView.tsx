@@ -10,14 +10,14 @@ import { usePlayerStore } from '@/ui/player/playerStore';
 import { TextLabel, type LabelLine } from '../TextLabel';
 import { useMapRender, type HitTag } from '../mapRenderContext';
 import { noRaycast } from '../structures/hooks';
-import { cardHeightRatio, tokenInitials, tokenNumber } from './standee';
+import { tokenInitials, tokenLabel, tokenNumber } from './standee';
 import {
   FRAME_MATERIALS,
-  initialsCard,
-  PLAIN_TOP_MATERIALS,
+  initialsTexture,
   portraitLook,
   RING_MATERIALS,
   ringGeometry,
+  SELF_COLOR,
   SIDE_COLORS,
   SIDE_MATERIALS,
   TOKEN_GEOMETRY,
@@ -32,7 +32,7 @@ const CARD_DEPTH_FT = 0.12;
 const CARD_WIDTH = 0.85;
 /** Card frame around the picture per card width. */
 const CARD_BORDER = 0.05;
-const LABEL_GAP_FT = 0.8;
+const LABEL_GAP_FT = 0.4;
 // Long names are cut; the full name stays in the initiative strip.
 const NAME_MAX_PX = 110;
 const view = new Vector3();
@@ -81,12 +81,14 @@ interface TokenViewProps {
   caption?: string;
   /** Colour of the name tag; null keeps the dark default. */
   nameTag?: string | null;
+  /** The viewer's own character: a ring of its own and a "You" badge. */
+  self?: boolean;
 }
 
 interface PartProps {
   side: Side;
   radius: number;
-  texture: Texture | null;
+  texture: Texture;
   ghost: boolean;
   raycast: Mesh['raycast'];
 }
@@ -104,7 +106,7 @@ function Disc({ side, radius, texture, ghost, raycast }: PartProps) {
       />
       <mesh
         geometry={TOKEN_GEOMETRY.circle}
-        material={texture ? portraitLook(texture).disc[look] : PLAIN_TOP_MATERIALS[look]}
+        material={portraitLook(texture).disc[look]}
         position-y={DISC_HEIGHT_FT + 0.02}
         scale={radius * 0.82}
         raycast={raycast}
@@ -114,25 +116,14 @@ function Disc({ side, radius, texture, ghost, raycast }: PartProps) {
 }
 
 interface StandeeProps extends PartProps {
-  name: string;
   frame: 'current' | 'selected' | null;
   cardWidth: number;
   cardHeight: number;
 }
 
-function Standee({ side, radius, texture, ghost, raycast, name, frame, cardWidth, cardHeight }: StandeeProps) {
+function Standee({ side, radius, texture, ghost, raycast, frame, cardWidth, cardHeight }: StandeeProps) {
   const look = ghost ? 'ghost' : 'solid';
   const billboard = useRef<Group>(null);
-  const initials = tokenInitials(name);
-  const plain = useMemo(() => (texture ? null : initialsCard(initials, SIDE_COLORS[side])), [texture, initials, side]);
-  useEffect(
-    () => () => {
-      plain?.texture.dispose();
-      plain?.materials.solid.dispose();
-      plain?.materials.ghost.dispose();
-    },
-    [plain],
-  );
 
   // Only the vertical axis turns: the card stays upright like a paper mini.
   useFrame(({ camera }) => {
@@ -144,7 +135,7 @@ function Standee({ side, radius, texture, ghost, raycast, name, frame, cardWidth
   });
 
   const border = cardWidth * CARD_BORDER;
-  const picture = texture ? portraitLook(texture).card[look] : plain?.materials[look];
+  const picture = portraitLook(texture).card[look];
   const cardRaycast = raycast === noRaycast ? noRaycast : raycastToBase;
   return (
     <>
@@ -182,23 +173,38 @@ function Standee({ side, radius, texture, ghost, raycast, name, frame, cardWidth
  */
 export function TokenView(props: TokenViewProps) {
   const { id, name, side, size, position, health, icon, ghost = false, interactive = true } = props;
+  const label = tokenLabel(name);
   const picture = useAssetTexture(props.token);
-  const iconCard = useMemo(
+  // Without a picture the token shows its type icon, else its initials; those
+  // textures belong to this token alone.
+  const shown = useMemo(
     () =>
-      picture || !icon
-        ? null
-        : typeIconTexture(CREATURE_ICON_PATHS[icon], CREATURE_ICON_VIEW, SIDE_COLORS[side], tokenNumber(name)),
-    [picture, icon, side, name],
+      picture
+        ? { texture: picture, own: false }
+        : {
+            texture: icon
+              ? typeIconTexture(CREATURE_ICON_PATHS[icon], CREATURE_ICON_VIEW, SIDE_COLORS[side], tokenNumber(label))
+              : initialsTexture(tokenInitials(label), SIDE_COLORS[side]),
+            own: true,
+          },
+    [picture, icon, side, label],
   );
   // Disposing the texture also frees the looks portraitLook built from it.
-  useEffect(() => () => iconCard?.dispose(), [iconCard]);
-  const texture = picture ?? iconCard;
+  useEffect(
+    () => () => {
+      if (shown.own) {
+        shown.texture.dispose();
+      }
+    },
+    [shown],
+  );
+  const { texture } = shown;
   const standee = useStandees();
   const diameter = CREATURE_SPACE_FT[size];
   const feetPerSquare = useMapRender().map.grid.feetPerSquare;
   const radius = (diameter / 2) * 0.92;
   const cardWidth = diameter * CARD_WIDTH;
-  const cardHeight = cardWidth * (texture ? portraitLook(texture).cardRatio : cardHeightRatio(null));
+  const cardHeight = cardWidth * portraitLook(texture).cardRatio;
   const hit: HitTag = { kind: 'token', id };
   // An explicit method, never undefined: R3F keeps the previous stub when a
   // prop turns undefined, which would leave tokens unclickable after a drag.
@@ -206,18 +212,17 @@ export function TokenView(props: TokenViewProps) {
   const part = { side, radius, texture, ghost, raycast };
   const frame = props.current ? 'current' : props.selected ? 'selected' : null;
   const labelLines: LabelLine[] = [
-    { text: name },
+    ...(props.self ? [{ text: 'You', color: '#062a30', bold: true, background: SELF_COLOR }] : []),
+    ...(label ? [{ text: label }] : []),
     ...(props.caption ? [{ text: props.caption, color: '#d4a24c', bold: true }] : []),
   ];
   const cardTop = BASE_HEIGHT_FT + cardHeight + cardWidth * CARD_BORDER * 2;
   const ringInner = radius * 1.05;
+  // The own ring goes around the turn and selection rings.
+  const selfInner = ringInner + (props.selected && props.current ? 1.2 : frame ? 0.7 : 0);
   return (
     <group position={[position.x, position.elevationFt, position.y]} userData={interactive ? { hit } : {}}>
-      {standee ? (
-        <Standee {...part} name={name} frame={frame} cardWidth={cardWidth} cardHeight={cardHeight} />
-      ) : (
-        <Disc {...part} />
-      )}
+      {standee ? <Standee {...part} frame={frame} cardWidth={cardWidth} cardHeight={cardHeight} /> : <Disc {...part} />}
       {frame && (
         <mesh
           geometry={ringGeometry(ringInner, ringInner + 0.6)}
@@ -234,18 +239,30 @@ export function TokenView(props: TokenViewProps) {
           raycast={noRaycast}
         />
       )}
-      <TextLabel
-        position={standee ? [0, cardTop + LABEL_GAP_FT, 0] : [0, DISC_HEIGHT_FT, radius + 1.4]}
-        lines={labelLines}
-        bar={health === null ? null : { fraction: health, color: healthColor(health) }}
-        opacity={ghost ? 0.6 : 1}
-        maxTextPx={NAME_MAX_PX}
-        // Adjacent tokens stand one footprint apart.
-        maxWidthFt={Math.max(diameter, feetPerSquare)}
-        background={props.nameTag ?? undefined}
-        // In the top view the name under the disc is the larger target.
-        pickable={interactive}
-      />
+      {props.self && (
+        <mesh
+          geometry={ringGeometry(selfInner, selfInner + 0.6)}
+          material={RING_MATERIALS.self}
+          position-y={0.08}
+          raycast={noRaycast}
+        />
+      )}
+      {labelLines.length > 0 && (
+        <TextLabel
+          // Above the card, or hanging below the disc, never over the picture.
+          position={standee ? [0, cardTop + LABEL_GAP_FT, 0] : [0, DISC_HEIGHT_FT, radius + LABEL_GAP_FT]}
+          anchorY={standee ? 0 : 1}
+          lines={labelLines}
+          bar={health === null ? null : { fraction: health, color: healthColor(health) }}
+          opacity={ghost ? 0.6 : 1}
+          maxTextPx={NAME_MAX_PX}
+          // Adjacent tokens stand one footprint apart.
+          maxWidthFt={Math.max(diameter, feetPerSquare)}
+          background={props.nameTag ?? undefined}
+          // In the top view the name under the disc is the larger target.
+          pickable={interactive}
+        />
+      )}
     </group>
   );
 }

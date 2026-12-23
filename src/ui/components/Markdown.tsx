@@ -94,6 +94,33 @@ function run(lines: string[], start: number, pattern: RegExp): string[] {
   return items;
 }
 
+/** Lines that begin a block of their own, ending a paragraph or list item before them. */
+const BLOCK_STARTS = [HEADING, BULLET, NUMBERED, QUOTE, RULE, FENCE, TABLE_ROW];
+
+/** Whether `line` continues the paragraph or list item above it, as wrapped text does. */
+function continues(line: string): boolean {
+  return line.trim() !== '' && !BLOCK_STARTS.some((p) => p.test(line));
+}
+
+/**
+ * List items from `start`, one per `marker` line; a following line that starts no block of its own continues the
+ * item, as wrapped text does (CommonMark's lazy continuation).
+ */
+function listItems(lines: string[], start: number, marker: RegExp): { items: string[]; end: number } {
+  const items: string[] = [];
+  let i = start;
+  while (i < lines.length && (marker.test(lines[i]!) || continues(lines[i]!))) {
+    const item = marker.exec(lines[i]!);
+    if (item) {
+      items.push(item[1]!);
+    } else {
+      items[items.length - 1] += ` ${lines[i]!.trim()}`;
+    }
+    i += 1;
+  }
+  return { items, end: i };
+}
+
 function blocks(text: string): ReactNode[] {
   const lines = text.split(/\r?\n/);
   const out: ReactNode[] = [];
@@ -129,15 +156,14 @@ function blocks(text: string): ReactNode[] {
       i += rows.length;
     } else if (BULLET.test(line) || NUMBERED.test(line)) {
       const ordered = !BULLET.test(line);
-      const items = run(lines, i, ordered ? NUMBERED : BULLET);
+      const { items, end } = listItems(lines, i, ordered ? NUMBERED : BULLET);
       const children = items.map((item, j) => <li key={j}>{inline(item)}</li>);
       out.push(ordered ? <ol key={key}>{children}</ol> : <ul key={key}>{children}</ul>);
-      i += items.length;
+      i = end;
     } else {
       const start = i;
       i += 1;
-      const blockStarts = [HEADING, BULLET, NUMBERED, QUOTE, RULE, FENCE, TABLE_ROW];
-      while (i < lines.length && lines[i]!.trim() !== '' && !blockStarts.some((p) => p.test(lines[i]!))) {
+      while (i < lines.length && continues(lines[i]!)) {
         i += 1;
       }
       out.push(<p key={key}>{inline(lines.slice(start, i).join(' '))}</p>);

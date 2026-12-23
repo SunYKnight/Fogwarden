@@ -14,8 +14,8 @@ A desktop app for a Dungeon Master running 5e encounters at the table:
 - Clean separation of **source**, **build output** and **data** (shipped content vs. user data).
 
 ### Non-goals (for now)
-- Character creation / level-up for player characters (sheets come from the Aurora import; players only edit
-  session values such as HP, slots, items and coins).
+- Character creation / level-up without Aurora Builder's element files (the builder in Compendium > Players needs
+  them; players only edit session values such as HP, slots, items and coins).
 - Accounts, cloud sync, and player access while the DM app is closed (`docs/ONLINE_PLAN.md` phase 5).
 - Rules automation beyond rolls, ranges, areas and vision (no automatic spell resolution).
 

@@ -10,16 +10,18 @@ import {
   type Vec2,
 } from '@/core/model';
 import { rollDice } from '@/core/rules/dice';
-import { gridDistanceFt } from '@/core/rules/distance';
+import { difficultSquares, moveCostFt, moveCostLabel } from '@/core/rules/movement';
 import type { HeightField } from '@/core/terrain/heightfield';
 import { FOG_UNKNOWN, fogCellAt, type FogCells } from '@/core/vision/fog';
 import { snapTokenPoint } from '@/render/tokens/tokenPlacement';
 import { useAppStore } from '@/state/appStore';
-import { addLog, describeRoll } from '@/state/encounterActions';
+import { addLog, describeRoll, missingInitiative } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
 import { usePingStore } from '@/state/pingStore';
+import { rollAskedInitiative } from '@/ui/encounter/combatantCommands';
 import { appendChat, chatLine } from './chat';
 import { storePlayerNotes } from './playerData';
+import { ownCharacter } from './playerFilter';
 import type { PlayerRequest, SyncPayload } from './protocol';
 import { handleSheetEdit } from './sheetEdits';
 import { useViewLinksStore } from './views';
@@ -48,12 +50,13 @@ export interface MoveRules {
   diagonalRule: Settings['diagonalRule'];
 }
 
-export type MoveCheck = { combatant: Combatant; to: MapPoint; feet: number } | { refused: string };
+/** `feet`: movement spent, squares of difficult terrain counting double; `difficult` when the way led through some. */
+export type MoveCheck = { combatant: Combatant; to: MapPoint; feet: number; difficult?: true } | { refused: string };
 
 /**
  * A player's request to move their token, checked like a DM drag: only with the encounter's permission, only the
  * view's own placed and visible character, snapped to whole squares with its height above the ground kept, and
- * the distance by the grid rule.
+ * the movement spent by the grid rule and the terrain.
  */
 export function checkPlayerMove(
   rules: MoveRules,
@@ -77,16 +80,17 @@ export function checkPlayerMove(
     const snapped = snapTokenPoint(request.to, combatant.size, map.grid, terrain);
     const aboveGround = from.elevationFt - terrain.sample(from.x, from.y);
     const to = { ...snapped, elevationFt: snapped.elevationFt + aboveGround };
-    check = { combatant, to, feet: gridDistanceFt(from, to, map.grid, diagonalRule) };
+    const cost = moveCostFt(from, to, map.grid, diagonalRule, difficultSquares(map, encounter.markers));
+    check = { combatant, to, feet: cost.feet, ...(cost.difficult && { difficult: true as const }) };
   }
   return check;
 }
 
-function rollText(name: string, request: Extract<PlayerRequest, { type: 'roll' }>): string {
+function rollText(name: string, request: Extract<PlayerRequest, { type: 'roll' }>): { text: string; total: number } {
   const roll = rollDice(request.dice, { mode: request.mode });
   const label = request.label.trim() === '' ? '' : `${request.label.trim()} `;
   const mode = request.mode === 'normal' ? '' : ` with ${request.mode}`;
-  return `${name} rolls ${label}${roll.expression}${mode}: ${describeRoll(roll)}`;
+  return { text: `${name} rolls ${label}${roll.expression}${mode}: ${describeRoll(roll)}`, total: roll.total };
 }
 
 function applyMove(view: string, request: Extract<PlayerRequest, { type: 'move' }>): void {
@@ -99,10 +103,11 @@ function applyMove(view: string, request: Extract<PlayerRequest, { type: 'move' 
   if ('refused' in check) {
     notify(`A player's move was refused: ${check.refused}`, 'info');
   } else if (check.feet > 0) {
-    const { combatant, to, feet } = check;
+    const { combatant, to } = check;
+    const spent = moveCostLabel({ feet: check.feet, difficult: check.difficult === true });
     update((d) => {
       d.combatants.find((c) => c.id === combatant.id)!.position = to;
-      addLog(d, 'note', `${combatant.name} moved ${feet} ft (player)`);
+      addLog(d, 'note', `${combatant.name} moved ${spent} (player)`);
     }, `Move ${combatant.name}`);
   }
 }
@@ -144,11 +149,33 @@ function applyNote(view: string, request: Extract<PlayerRequest, { type: 'note' 
   }
 }
 
+/** The initiative the DM asked this view's player to roll; the DM app rolls it, the player only says when. */
+function applyInitiative(view: string, request: Extract<PlayerRequest, { type: 'initiative' }>, reply: Reply) {
+  const { encounter } = useEncounterStore.getState();
+  const refused = !useViewLinksStore.getState().features.ownInitiative
+    ? 'players do not roll their own initiative'
+    : !encounter
+      ? 'no encounter is open'
+      : request.combatantId !== view || !ownCharacter(encounter, view)
+        ? 'that character is not yours'
+        : !missingInitiative(encounter).some((c) => c.id === view)
+          ? 'the DM did not ask for your initiative'
+          : null;
+  const rolled = refused === null ? rollAskedInitiative(view) : null;
+  if (refused !== null) {
+    refuse('initiative', refused, reply);
+  } else if (rolled) {
+    // Marked, so the player page never takes another roll's answer for it.
+    reply({ type: 'rolled', ...rolled, initiative: true });
+  }
+}
+
 /**
  * Carries out what a player asked for over the link of `view`: a roll goes into the log and back to that view
  * as `rolled` (and, shared while the campaign allows it, into the chat for every character view), a point
- * becomes a ping, a move is applied as one undo step, chat lines and notes are kept, sheet edits go to
- * `handleSheetEdit`. Refusals reach the DM and the view as a notice. Throws when a roll cannot be made.
+ * becomes a ping, a move and an asked initiative are applied as one undo step, chat lines and notes are kept,
+ * sheet edits and own conditions go to `handleSheetEdit`. Refusals reach the DM and the view as a notice. Throws
+ * when a roll cannot be made.
  */
 export function handlePlayerRequest(view: string, request: PlayerRequest, reply: Reply): void {
   const name = useViewLinksStore.getState().linked.find((v) => v.id === view)?.name ?? view;
@@ -157,13 +184,13 @@ export function handlePlayerRequest(view: string, request: PlayerRequest, reply:
       usePingStore.getState().add({ at: request.at, by: name, from: view });
       break;
     case 'roll': {
-      const text = rollText(name, request);
+      const { text, total } = rollText(name, request);
       const shared = request.share === true && useViewLinksStore.getState().features.sharedRolls;
       useEncounterStore.getState().update((d) => {
         addLog(d, 'roll', text);
-        if (shared) appendChat(d, chatLine(view, name, CHAT_EVERYONE, 'roll', text));
+        if (shared) appendChat(d, chatLine(view, name, CHAT_EVERYONE, 'roll', text, total));
       });
-      reply({ type: 'rolled', text });
+      reply({ type: 'rolled', text, total });
       break;
     }
     case 'move':
@@ -177,6 +204,12 @@ export function handlePlayerRequest(view: string, request: PlayerRequest, reply:
       break;
     case 'sheetEdit':
       handleSheetEdit(view, request, reply);
+      break;
+    case 'selfEffect':
+      handleSheetEdit(view, { combatantId: request.combatantId, edit: request.effect }, reply);
+      break;
+    case 'initiative':
+      applyInitiative(view, request, reply);
       break;
   }
 }

@@ -1,8 +1,10 @@
 import { useCallback, useEffect } from 'react';
 import { Mesh, type Material, type Object3D } from 'three';
-import { defaultGraphicsSettings, type Prop, type SideMaterial } from '@/core/model';
+import { defaultGraphicsSettings, type Prop } from '@/core/model';
+import { cliffChoice, sideLook } from '@/core/sideLooks';
 import { useAppStore } from '@/state/appStore';
 import { createProjectedMaterial, type ProjectionUniforms } from '../materials/projectedMaterial';
+import { useSideSurface, type SideSurface } from '../materials/sideTextures';
 import { useMapRender, type HitTag } from '../mapRenderContext';
 import { noRaycast, useLayerVisible } from '../structures/hooks';
 import { usePropObjects } from './propObjects';
@@ -13,13 +15,13 @@ const DEG = Math.PI / 180;
 interface PropViewProps {
   prop: Prop;
   uniforms: ProjectionUniforms;
-  cliffMaterial: SideMaterial;
+  cliff: SideSurface | null;
   cliffSlopeDeg: number;
   /** Play views: the pointer passes through to tokens, doors and the ground. */
   passThrough: boolean;
 }
 
-function PropView({ prop, uniforms, cliffMaterial, cliffSlopeDeg, passThrough }: PropViewProps) {
+function PropView({ prop, uniforms, cliff, cliffSlopeDeg, passThrough }: PropViewProps) {
   const model = useModel(prop.asset);
   const register = usePropObjects((s) => s.register);
   const { id, projectMap } = prop;
@@ -41,9 +43,7 @@ function PropView({ prop, uniforms, cliffMaterial, cliffSlopeDeg, passThrough }:
   // Projected props drape the battlemap; steep faces look like cliffs.
   useEffect(() => {
     const material =
-      projectMap && model
-        ? createProjectedMaterial(uniforms, { side: cliffMaterial, sideFromSlopeDeg: cliffSlopeDeg })
-        : null;
+      projectMap && model ? createProjectedMaterial(uniforms, { side: cliff, sideFromSlopeDeg: cliffSlopeDeg }) : null;
     const originals: [Mesh, Material | Material[]][] = [];
     model?.traverse((child) => {
       if (material && child instanceof Mesh) {
@@ -57,7 +57,7 @@ function PropView({ prop, uniforms, cliffMaterial, cliffSlopeDeg, passThrough }:
       }
       material?.dispose();
     };
-  }, [model, projectMap, uniforms, cliffMaterial, cliffSlopeDeg]);
+  }, [model, projectMap, uniforms, cliff, cliffSlopeDeg]);
 
   const ref = useCallback(
     (object: Object3D | null) => {
@@ -85,6 +85,7 @@ function PropView({ prop, uniforms, cliffMaterial, cliffSlopeDeg, passThrough }:
 export function PropLayer() {
   const { map, uniforms, mode } = useMapRender();
   const visible = useLayerVisible('props');
+  const cliff = useSideSurface(sideLook(map.textures, cliffChoice(map)));
   return visible ? (
     <group>
       {map.props.map((prop) => (
@@ -92,7 +93,7 @@ export function PropLayer() {
           key={prop.id}
           prop={prop}
           uniforms={uniforms}
-          cliffMaterial={map.terrain.cliffMaterial}
+          cliff={cliff}
           cliffSlopeDeg={map.terrain.cliffSlopeDeg}
           passThrough={mode !== 'editor'}
         />

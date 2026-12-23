@@ -147,6 +147,8 @@ export function DaFolderImportDialog({ plan, onClose }: { plan: FolderPlan; onCl
             content: f.floor.content,
             sources: f.floor.sources,
             project: ground,
+            // The folder import asks nothing: the last choice, else stone.
+            wallMaterial: useAppStore.getState().settings?.importedWalls,
             props: ground && choices ? damPropsFor(repository, ground, choices) : undefined,
             writeImage: async (mapId) =>
               storeMapImage(

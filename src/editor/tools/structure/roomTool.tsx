@@ -15,6 +15,7 @@ import {
   useDraftKeys,
   type DraftActions,
 } from './drafting';
+import { knownTexture } from './ownTextures';
 import { RoomFields, type RoomTemplate } from './propertyFields';
 
 const useRoomTemplate = create<RoomTemplate & { fromWalls: boolean }>(() => ({
@@ -30,7 +31,15 @@ const useRoomPreview = create<{ wall: Wall | null }>(() => ({ wall: null }));
 function addRoom(polygon: Vec2[], ceilingFt: number): void {
   const map = editorMap();
   const { fromWalls: _fromWalls, ...template } = useRoomTemplate.getState();
-  const room: Room = { ...template, ceilingFt, id: newId(), name: `Room ${map.rooms.length + 1}`, polygon };
+  const room: Room = {
+    ...template,
+    // The template is kept for the session and may name another map's.
+    roofTexture: knownTexture(template.roofTexture),
+    ceilingFt,
+    id: newId(),
+    name: `Room ${map.rooms.length + 1}`,
+    polygon,
+  };
   addItem('Add room', (d) => d.rooms, room, 'room');
 }
 

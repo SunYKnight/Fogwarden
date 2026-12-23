@@ -141,9 +141,12 @@ export function SelectionOverlay() {
   const dragging = drag && selection && drag.id === selection.id;
   const points = stored && dragging ? stored.map((p, i) => (i === drag.vertex ? drag.to : p)) : stored;
   const hovered = hover && hover.id !== selection?.id ? hover : null;
+  const alsoWalls = useEditorStore((s) => s.alsoWalls);
   return (
     <group>
       {selection && <ObjectOutline kind={selection.kind} id={selection.id} points={points} color={SELECTION_COLOR} />}
+      {selection?.kind === 'wall' &&
+        alsoWalls.map((id) => <ObjectOutline key={id} kind="wall" id={id} color={SELECTION_COLOR} />)}
       {points?.map((p, i) => (
         <OverlayMarker
           key={i}

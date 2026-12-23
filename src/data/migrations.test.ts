@@ -11,6 +11,7 @@ import {
   encounterSchema,
   noPlayerFeatures,
   PARTY_VIEW,
+  playerPendingSchema,
   settingsSchema,
   SETTINGS_SCHEMA_VERSION,
 } from '@/core/model';
@@ -177,13 +178,14 @@ describe('encounter migration', () => {
       playersMoveTokens: _moves,
       turnStart: _start,
       chat: _chat,
+      initiativeAsked: _asked,
       ...v5
     } = {
       ...createEncounter('e', 'c1', null),
       version: 5,
     };
     const migrated = encounterSchema.parse(migrate('encounter', v5));
-    expect(migrated.version).toBe(8);
+    expect(migrated.version).toBe(9);
     expect(migrated.playersMoveTokens).toBe(false);
     expect(migrated.turnStart).toBeNull();
   });
@@ -191,6 +193,11 @@ describe('encounter migration', () => {
   it('starts a v7 encounter without chat lines', () => {
     const { chat: _chat, ...v7 } = { ...createEncounter('e', 'c1', null), version: 7 };
     expect(encounterSchema.parse(migrate('encounter', v7)).chat).toEqual([]);
+  });
+
+  it('asks nobody for their own initiative in a v8 encounter', () => {
+    const { initiativeAsked: _asked, ...v8 } = { ...createEncounter('e', 'c1', null), version: 8 };
+    expect(encounterSchema.parse(migrate('encounter', v8)).initiativeAsked).toEqual([]);
   });
 
   it('gives combatants of a v4 encounter no level, effects, death saves, spent resources or light', () => {
@@ -267,7 +274,7 @@ describe('campaign migration', () => {
       version: 2,
     };
     const migrated = campaignFileSchema.parse(migrate('campaign', v2));
-    expect(migrated).toEqual({ ...v2, version: 4, party: [], playerFeatures: noPlayerFeatures() });
+    expect(migrated).toEqual({ ...v2, version: 5, party: [], playerFeatures: noPlayerFeatures() });
   });
 
   it('turns player features off for v3 campaigns', () => {
@@ -280,11 +287,40 @@ describe('campaign migration', () => {
       sharedRolls: false,
       playerNotes: false,
       sheetEdits: 'off',
+      selfEffects: 'off',
+      ownInitiative: false,
     });
+  });
+
+  it("keeps a v4 campaign's switches and turns own conditions and initiative off", () => {
+    const v4 = {
+      ...createCampaign('Saga'),
+      version: 4,
+      playerFeatures: {
+        uploads: true,
+        sheets: true,
+        chat: false,
+        sharedRolls: true,
+        playerNotes: false,
+        sheetEdits: 'approve',
+      },
+    };
+    const migrated = campaignFileSchema.parse(migrate('campaign', v4));
+    expect(migrated.playerFeatures).toEqual({ ...v4.playerFeatures, selfEffects: 'off', ownInitiative: false });
   });
 
   it('refuses to read a campaign of the old file layout as a current one', () => {
     const { party: _party, ...v1 } = { ...createCampaign('Saga'), version: 1 };
     expect(() => migrate('campaign', v1)).toThrow(/version 1 uses the old file layout/);
+  });
+});
+
+describe('player pending migration', () => {
+  it('keeps the sheet edits a v1 queue holds', () => {
+    const edits = [{ id: 'e1', edit: { field: 'hp', value: 7 }, text: 'Thorin: HP 12 → 7', before: '12' }];
+    const migrated = playerPendingSchema.parse(
+      migrate('player-pending', { schema: 'player-pending', version: 1, edits }),
+    );
+    expect(migrated).toEqual({ schema: 'player-pending', version: 2, edits });
   });
 });

@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { createCampaign, nowIso, type Campaign, type Encounter } from '@/core/model';
 import { countOf } from '@/core/plural';
 import type { LoadProblem } from '@/data/repository';
-import { useAppStore } from '@/state/appStore';
+import { useAppStore, type CampaignTab } from '@/state/appStore';
 import { useLibraryStore } from '@/state/libraryStore';
 import { campaignSaved } from '@/sync/views';
 import { exportCampaignToZip, pickCampaignZip } from '../campaign/campaignArchiveUi';
@@ -30,8 +30,6 @@ export function openNewCampaign(): void {
   useAppStore.getState().navigate(CAMPAIGNS);
   useNewCampaignStore.setState({ open: true });
 }
-
-type CampaignTab = 'encounters' | 'party' | 'journal' | 'cast' | 'quests' | 'calendar';
 
 /** Tabs the page renders itself, with the campaign's encounter list or document; the others are `TAB_BODIES`. */
 type PageTab = 'encounters' | 'party';
@@ -248,7 +246,14 @@ function EncounterRow({ encounter, onChanged }: { encounter: Encounter; onChange
         disabled={duplicating}
         onClick={() => duplicate().catch(reportError)}
       />
-      <Button icon="trash" label="Delete" iconOnly variant="danger" onClick={() => remove().catch(reportError)} />
+      <Button
+        icon="trash"
+        label="Delete"
+        iconOnly
+        variant="ghost"
+        className="row-delete"
+        onClick={() => remove().catch(reportError)}
+      />
     </div>
   );
 }
@@ -259,14 +264,14 @@ function TabBody({ tab, ...props }: CampaignTabProps & { tab: Exclude<CampaignTa
   return <Body {...props} />;
 }
 
-export function CampaignDetail({ campaignId }: { campaignId: string }) {
+export function CampaignDetail({ campaignId, initialTab }: { campaignId: string; initialTab?: CampaignTab }) {
   const repository = useAppStore((s) => s.repository);
   const reportError = useAppStore((s) => s.reportError);
   const navigate = useAppStore((s) => s.navigate);
   const [campaign, setCampaign] = useState<Campaign | null | undefined>(undefined);
   const [listing, setListing] = useState<{ encounters: Encounter[]; problems: LoadProblem[] } | null>(null);
   const [renaming, setRenaming] = useState(false);
-  const [tab, setTab] = useState<CampaignTab>('encounters');
+  const [tab, setTab] = useState<CampaignTab>(initialTab ?? 'encounters');
   // Rename, notes and party edits apply to the newest saved campaign, one at a time.
   const latest = useRef<Campaign | null>(null);
   const [queue] = useState(serialQueue);
@@ -277,9 +282,9 @@ export function CampaignDetail({ campaignId }: { campaignId: string }) {
       latest.current = found;
       setCampaign(found);
       // A new campaign starts with its party; encounters then add it at once.
-      if (found?.party.length === 0) setTab('party');
+      if (found?.party.length === 0 && initialTab === undefined) setTab('party');
     }, reportError);
-  }, [repository, campaignId, reportError]);
+  }, [repository, campaignId, initialTab, reportError]);
 
   const loadEncounters = useCallback(
     () => repository.listEncounters(campaignId).then(setListing, reportError),

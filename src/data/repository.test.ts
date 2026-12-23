@@ -8,6 +8,7 @@ import {
   createMap,
   defaultSettings,
   emptyPlayerSheet,
+  PLAYER_PENDING_SCHEMA_VERSION,
   type BattleMap,
   type Encounter,
 } from '@/core/model';
@@ -266,11 +267,17 @@ describe('Repository campaigns and encounters', () => {
     const edits = [
       { id: 'e1', edit: { field: 'hp', value: 7 }, text: 'Thorin: HP 12 → 7', before: '12' },
       { id: 'e2', edit: { field: 'currency', coin: 'gp', value: 9 }, text: 'Thorin: gp 12 → 9', before: '12' },
+      {
+        id: 'e3',
+        edit: { field: 'condition', condition: 'prone', value: true },
+        text: 'Thorin: prone',
+        before: 'false',
+      },
     ] as const;
     await repository.storePlayerPending('saga', 'thorin', edits);
     expect(JSON.parse(text(storage, 'campaigns/saga/players/thorin/pending.json'))).toMatchObject({
       schema: 'player-pending',
-      version: 1,
+      version: PLAYER_PENDING_SCHEMA_VERSION,
     });
     expect(await repository.loadPlayerPending('saga', 'thorin')).toEqual(edits);
   });

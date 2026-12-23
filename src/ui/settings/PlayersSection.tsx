@@ -1,7 +1,9 @@
 import type { Settings } from '@/core/model';
 import { NumberField } from '../components/fields';
 import { Section } from '../kit';
+import { FeatureSummary } from '../players/FeatureSummary';
 import { OnlineSection } from '../server/OnlineSection';
+import { HandOutLine } from '../shell/PlayerLines';
 import { LanControls } from '../shell/LanControls';
 import { PlayerViewSection } from './PlayerViewSection';
 
@@ -9,6 +11,12 @@ import { PlayerViewSection } from './PlayerViewSection';
 export function PlayersSection({ settings, save }: { settings: Settings; save: (s: Settings) => void }) {
   return (
     <>
+      <Section title="Players">
+        <div className="col">
+          <HandOutLine />
+          <FeatureSummary />
+        </div>
+      </Section>
       <PlayerViewSection settings={settings} save={save} />
       <Section title="LAN">
         <LanControls />

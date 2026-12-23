@@ -11,6 +11,7 @@ export type CompendiumDialog =
   | { kind: 'new-encounter'; campaignId: string | null; map: DocRef | null }
   | { kind: 'attach-portraits'; source: PortraitSource; files: string[] }
   | { kind: 'aurora-import' }
+  | { kind: 'aurora-builder'; characterId: string | null }
   | { kind: 'dnd5e-api-import' };
 
 export const useCompendiumDialogStore = create<{ dialog: CompendiumDialog | null }>(() => ({ dialog: null }));
@@ -36,6 +37,11 @@ export function openNewEncounter(campaignId: string | null, map: DocRef | null =
  */
 export function openAuroraImport(): void {
   useCompendiumDialogStore.setState({ dialog: { kind: 'aurora-import' } });
+}
+
+/** A new player character from Aurora Builder's element files, or a level-up of one with a build (`characterId`). */
+export function openAuroraBuilder(characterId: string | null): void {
+  useCompendiumDialogStore.setState({ dialog: { kind: 'aurora-builder', characterId } });
 }
 
 /** Monsters, monster pictures, spells, magic items and equipment from the D&D 5e API into their own pack. */

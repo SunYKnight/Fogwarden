@@ -120,7 +120,7 @@ export function GraphicsSection({ settings, save }: { settings: Settings; save: 
         <p className="muted small">
           Longest edge of battlemaps, token pictures and 3D model textures; exports keep full size. A square battlemap
           saves about {Math.round(textureMemoryMiB(MAX_TEXTURE_PX) - textureMemoryMiB(graphics.textureSizePx))} MB of
-          graphics memory compared with {MAX_TEXTURE_PX} px.
+          graphics memory compared with {MAX_TEXTURE_PX} px. At 1024 px walls and cliffs also lose their surface relief.
         </p>
         <SelectField
           label="Shadow quality"

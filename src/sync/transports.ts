@@ -16,6 +16,8 @@ const REQUESTS: Record<PlayerRequest['type'], true> = {
   chat: true,
   note: true,
   sheetEdit: true,
+  selfEffect: true,
+  initiative: true,
 };
 
 /** True for the payloads players send besides `hello`. */

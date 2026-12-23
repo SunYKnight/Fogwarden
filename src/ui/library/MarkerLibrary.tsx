@@ -14,6 +14,8 @@ import { useAppStore } from '@/state/appStore';
 import { packName, useLibraryStore } from '@/state/libraryStore';
 import { CheckboxField, ColorField, NumberField, SelectField, TextField } from '../components/fields';
 import { Button, confirmDialog, EmptyState, openContextMenu, Section } from '../kit';
+import { EffectBadges } from '../encounter/AreaBadges';
+import { AreaEffectFields } from '../encounter/AreaEffectFields';
 import { activateOnKey } from './listRow';
 import { OriginBadge } from './OriginBadge';
 import { serialQueue } from './serialQueue';
@@ -211,40 +213,70 @@ function TemplateEditor({ template }: { template: MarkerTemplate }) {
       await refresh('marker');
     }).catch(reportError);
   return (
-    <Section title="Properties">
-      <TextField label="Name" value={template.name} onChange={(v) => set('name', v)} />
-      <SelectField label="Shape" value={template.shape} options={AREA_SHAPES} onChange={(v) => set('shape', v)} />
-      <NumberField
-        label={SIZE_LABEL[template.shape]}
-        suffix="ft"
-        min={1}
-        value={template.sizeFt}
-        onChange={(v) => set('sizeFt', v)}
-      />
-      {template.shape === 'line' && (
-        <NumberField label="Width" suffix="ft" min={1} value={template.widthFt} onChange={(v) => set('widthFt', v)} />
-      )}
-      {template.shape === 'cylinder' && (
+    <>
+      <Section title="Properties">
+        <TextField label="Name" value={template.name} onChange={(v) => set('name', v)} />
+        <SelectField label="Shape" value={template.shape} options={AREA_SHAPES} onChange={(v) => set('shape', v)} />
         <NumberField
-          label="Height"
+          label={SIZE_LABEL[template.shape]}
           suffix="ft"
           min={1}
-          value={template.heightFt}
-          onChange={(v) => set('heightFt', v)}
+          value={template.sizeFt}
+          onChange={(v) => set('sizeFt', v)}
         />
-      )}
-      <ColorField label="Color" value={template.color} onChange={(v) => set('color', v)} />
-      <NumberField
-        label="Opacity"
-        min={0.05}
-        max={1}
-        step={0.05}
-        value={template.opacity}
-        onChange={(v) => set('opacity', v)}
-      />
-      <SaveFields save={template.save} onChange={(v) => set('save', v)} />
-      <TextField label="Notes" multiline value={template.notes} onChange={(v) => set('notes', v)} />
-    </Section>
+        {template.shape === 'line' && (
+          <NumberField label="Width" suffix="ft" min={1} value={template.widthFt} onChange={(v) => set('widthFt', v)} />
+        )}
+        {template.shape === 'cylinder' && (
+          <NumberField
+            label="Height"
+            suffix="ft"
+            min={1}
+            value={template.heightFt}
+            onChange={(v) => set('heightFt', v)}
+          />
+        )}
+        <ColorField label="Color" value={template.color} onChange={(v) => set('color', v)} />
+        <NumberField
+          label="Opacity"
+          min={0.05}
+          max={1}
+          step={0.05}
+          value={template.opacity}
+          onChange={(v) => set('opacity', v)}
+        />
+        <SaveFields save={template.save} onChange={(v) => set('save', v)} />
+        <TextField label="Notes" multiline value={template.notes} onChange={(v) => set('notes', v)} />
+      </Section>
+      <Section title="Effect on the game">
+        <AreaEffectFields effect={template.effect} onChange={(v) => set('effect', v)} />
+      </Section>
+      <Section title="Lasts">
+        <CheckboxField
+          label="Ends after rounds"
+          value={template.durationRounds !== undefined}
+          onChange={(on) => set('durationRounds', on ? 10 : undefined)}
+        />
+        {template.durationRounds !== undefined && (
+          <NumberField
+            label="Rounds"
+            min={1}
+            max={14400}
+            value={template.durationRounds}
+            title="10 rounds are 1 minute, 600 rounds 1 hour"
+            onChange={(v) => set('durationRounds', Math.round(v))}
+          />
+        )}
+        <CheckboxField
+          label="Concentration"
+          value={template.concentration === true}
+          onChange={(on) => set('concentration', on ? true : undefined)}
+        />
+        <p className="muted small">
+          Play can still change both when placing the area, or save it into the map as part of the place.
+        </p>
+      </Section>
+    </>
   );
 }
 
@@ -316,6 +348,7 @@ export function MarkerLibrary() {
             >
               <AreaPreview t={entry.doc} thumb />
               <span className="row-name">{entry.doc.name}</span>
+              <EffectBadges effect={entry.doc.effect} />
               <span className="muted">
                 {entry.doc.shape} {entry.doc.sizeFt} ft
               </span>

@@ -9,7 +9,10 @@ import { usePlayerDataStore } from '@/sync/playerData';
 import { characterDetails } from '@/sync/playerFilter';
 import type { CharacterDetails } from '@/sync/protocol';
 import { detailsWithOverlay } from '@/sync/sheetEdits';
-import { CharacterSheetView } from './CharacterSheetTabs';
+import { ItemLink, SpellLink } from '../components/ReferenceLink';
+import { CharacterSheetView, SheetLinksContext, type SheetLinks } from './CharacterSheetTabs';
+
+const DM_LINKS: SheetLinks = { Spell: SpellLink, Item: ItemLink };
 
 type PlayerFileLoad<T> = (repository: Repository, campaignId: string, view: string) => Promise<T>;
 
@@ -91,7 +94,9 @@ export function DmCharacterSheet(props: { creature: Creature; campaignId?: strin
   return (
     <div className="col">
       {overlay && <p className="muted">{sessionSummary(creature, overlay)}</p>}
-      <CharacterSheetView details={details} notes={notes === null ? null : { text: notes, onCommit: null }} />
+      <SheetLinksContext.Provider value={DM_LINKS}>
+        <CharacterSheetView details={details} notes={notes === null ? null : { text: notes, onCommit: null }} />
+      </SheetLinksContext.Provider>
     </div>
   );
 }

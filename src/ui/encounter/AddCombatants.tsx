@@ -27,31 +27,56 @@ const ADD_TABS: TabSpec<AddTab>[] = [
 
 const close = () => useEncounterUi.setState({ addDialogOpen: false });
 
+/** One line of the batch to add: a compendium creature, how many and on which side. */
+interface BatchRow {
+  id: string;
+  count: number;
+  side: Side;
+}
+
+/** Picked compendium creatures, each with its count and side, added together as one undo step. */
 function FromLibrary() {
-  const entries = useLibraryStore((s) => s.listings.creature.listed);
+  // Player characters have their own tab; here they would list as "CR 0".
+  const entries = useLibraryStore((s) => s.listings.creature.listed).filter((e) => e.doc.kind !== 'player');
   const combatants = useEncounterStore((s) => s.encounter)?.combatants ?? [];
   const update = useEncounterStore((s) => s.update);
   const reportError = useAppStore((s) => s.reportError);
   const notify = useAppStore((s) => s.notify);
   const [search, setSearch] = useState('');
-  const [pickedId, setPickedId] = useState<string | null>(null);
-  const [count, setCount] = useState(1);
-  const [side, setSide] = useState<Side>('enemy');
+  const [batch, setBatch] = useState<BatchRow[]>([]);
   const [hpMode, setHpMode] = useState<HpMode>('average');
-  const picked = entries.find((e) => e.ref.id === pickedId);
   const needle = search.toLowerCase();
   const matches = entries.filter((e) => e.doc.name.toLowerCase().includes(needle));
+  const rows = batch.flatMap((row) => {
+    const entry = entries.find((e) => e.ref.id === row.id);
+    return entry ? [{ ...row, entry }] : [];
+  });
+  const total = rows.reduce((sum, row) => sum + row.count, 0);
+  const summary = rows.map((row) => `${row.count} × ${row.entry.doc.name}`).join(', ');
+  const enemyXp = rows.flatMap((row) => (row.side === 'enemy' ? Array<number>(row.count).fill(row.entry.doc.xp) : []));
+
+  // Picking a creature again adds one more of it.
+  const pick = (id: string) =>
+    setBatch((b) =>
+      b.some((row) => row.id === id)
+        ? b.map((row) => (row.id === id ? { ...row, count: Math.min(30, row.count + 1) } : row))
+        : [...b, { id, count: 1, side: 'enemy' }],
+    );
+  const change = (id: string, patch: Partial<BatchRow>) =>
+    setBatch((b) => b.map((row) => (row.id === id ? { ...row, ...patch } : row)));
 
   // A library creature with a broken HP formula fails only when rolled.
   const add = () => {
     try {
       update((d) => {
-        for (let i = 0; i < count && picked; i++) {
-          const takenNames = d.combatants.map((c) => c.name);
-          d.combatants.push(spawnCombatant(picked.doc, picked.ref, { hpMode, side, takenNames }));
-        }
-      }, `Add ${count} × ${picked?.doc.name}`);
-      notify(`Added ${count} × ${picked?.doc.name}`);
+        rows.forEach(({ entry, count, side }) => {
+          for (let i = 0; i < count; i++) {
+            const takenNames = d.combatants.map((c) => c.name);
+            d.combatants.push(spawnCombatant(entry.doc, entry.ref, { hpMode, side, takenNames }));
+          }
+        });
+      }, `Add ${summary}`);
+      notify(`Added ${summary}`);
       close();
     } catch (error) {
       reportError(error);
@@ -71,12 +96,9 @@ function FromLibrary() {
           <button
             type="button"
             key={e.ref.id}
-            aria-pressed={e.ref.id === pickedId}
-            className={e.ref.id === pickedId ? 'list-item selected' : 'list-item'}
-            onClick={() => {
-              setPickedId(e.ref.id);
-              setSide(e.doc.kind === 'player' ? 'player' : 'enemy');
-            }}
+            title="Add to the list below; click again for one more"
+            className="list-item"
+            onClick={() => pick(e.ref.id)}
           >
             <CreatureThumb creature={e.doc} className="creature-row-thumb" />
             <span className="grow">{e.doc.name}</span>
@@ -96,8 +118,41 @@ function FromLibrary() {
         )}
         {entries.length > 0 && matches.length === 0 && <span className="muted small">No creature matches.</span>}
       </div>
-      <NumberField label="Count" min={1} max={30} value={count} onChange={(v) => setCount(Math.round(v))} />
-      <SelectField label="Side" value={side} options={sideSchema.options} onChange={setSide} />
+      <div className="add-batch" aria-label="Creatures to add">
+        {rows.map((row) => (
+          <div key={row.id} className="row">
+            <span className="grow">{row.entry.doc.name}</span>
+            <input
+              type="number"
+              min={1}
+              max={30}
+              className="add-count"
+              aria-label={`How many ${row.entry.doc.name}`}
+              value={row.count}
+              onChange={(e) => change(row.id, { count: Math.min(30, Math.max(1, Math.round(Number(e.target.value)))) })}
+            />
+            <select
+              aria-label={`Side of ${row.entry.doc.name}`}
+              value={row.side}
+              onChange={(e) => change(row.id, { side: sideSchema.parse(e.target.value) })}
+            >
+              {sideSchema.options.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+            <Button
+              icon="close"
+              label={`Remove ${row.entry.doc.name} from the list`}
+              iconOnly
+              variant="ghost"
+              onClick={() => setBatch((b) => b.filter((r) => r.id !== row.id))}
+            />
+          </div>
+        ))}
+        {rows.length === 0 && <span className="muted small">Click creatures above to put them on the list.</span>}
+      </div>
       <SelectField
         label="Hit points"
         value={hpMode}
@@ -106,15 +161,12 @@ function FromLibrary() {
         onChange={setHpMode}
       />
       <div className="dialog-actions">
-        <DifficultyBadge
-          combatants={combatants}
-          extraXp={picked && side === 'enemy' ? Array<number>(count).fill(picked.doc.xp) : []}
-        />
+        <DifficultyBadge combatants={combatants} extraXp={enemyXp} />
         <Button
           icon="plus"
-          label={picked ? `Add ${count} × ${picked.doc.name}` : 'Pick a creature'}
+          label={total > 0 ? `Add ${total} ${total === 1 ? 'creature' : 'creatures'}` : 'Pick creatures'}
           variant="primary"
-          disabled={!picked}
+          disabled={total === 0}
           onClick={add}
         />
       </div>

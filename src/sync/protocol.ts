@@ -3,9 +3,12 @@ import type { CreatureIconKey } from '@/core/creatureTypeIcon';
 import type { HandoutKind } from '@/core/handouts';
 import {
   PARTY_VIEW,
+  selfEffectSchema,
   sheetEditSchema,
+  type Ability,
   type AreaMarker,
   type AssetRef,
+  type AttackRoll,
   type BattleMap,
   type CarriedLight,
   type CharacterSheet,
@@ -14,26 +17,36 @@ import {
   type DeathSaves,
   type MapPoint,
   type OpeningState,
+  type PlayerChange,
+  type SelfEffect,
   type Settings,
   type SheetEdit,
   type SheetEditMode,
+  type Skill,
   type SpeedKind,
   type Weather,
 } from '@/core/model';
+import type { Item } from '@/core/items';
 import type { SheetSpellInfo } from '@/core/rules/characterSheet';
 import type { RollMode } from '@/core/rules/dice';
 import type { CameraState } from '@/render/CameraRig';
 import { RELAY_VIEW_PATTERN } from './relayApi';
 
-export const SYNC_PROTOCOL_VERSION = 3;
+export const SYNC_PROTOCOL_VERSION = 4;
 
-/** Combatant fields players may see; hidden combatants are never sent. */
+/**
+ * Combatant fields players may see; hidden combatants are never sent. `name` is what players read: an enemy's
+ * real name, "Enemy N" or empty, as the DM chose.
+ */
 export type PlayerCombatant = Pick<
   Combatant,
   'id' | 'name' | 'side' | 'size' | 'position' | 'facingDeg' | 'conditions' | 'token' | 'visionSource'
 > & {
-  /** Rough health instead of exact hit points: at least 2/3, at least 1/3, above 0, or down. */
-  health: 'healthy' | 'wounded' | 'critical' | 'down';
+  /**
+   * Rough health instead of exact hit points: at least 2/3, at least 1/3, above 0, or down; absent for enemies
+   * while the DM hides their health.
+   */
+  health?: 'healthy' | 'wounded' | 'critical' | 'down';
   /** Creature type icon for a token without picture; absent for ad-hoc combatants, which show initials. */
   typeIcon?: CreatureIconKey;
   /** Torch or lantern the token carries; absent without one. */
@@ -50,8 +63,12 @@ export interface PlayerEncounter {
   showTurnOrder: boolean;
   /** The DM's token style for the 3D view: upright picture cards or discs. */
   standees: boolean;
+  /** The DM's diagonal rule, for distances players measure. */
+  diagonalRule: Settings['diagonalRule'];
   markers: AreaMarker[];
   openingStates: Record<string, OpeningState>;
+  /** Fixed map lights the DM lit or put out; absent while every light is as the map has it. */
+  lightStates?: Record<string, boolean>;
   /** Only in a player character's view: that character's own sheet. */
   sheet?: PlayerSheet;
   /**
@@ -69,6 +86,10 @@ export interface PlayerEncounter {
   notes?: true;
   /** Only in a player character's view while the campaign lets players edit their sheet: at once or on approval. */
   sheetEdits?: Exclude<SheetEditMode, 'off'>;
+  /** Only in a player character's view while players set their own conditions: at once or on approval. */
+  selfEffects?: Exclude<SheetEditMode, 'off'>;
+  /** Only in a player character's view while the DM waits for that character's own initiative roll. */
+  askInitiative?: true;
 }
 
 /** A player character's own numbers, sent only to that character's view. */
@@ -93,12 +114,32 @@ export interface PlayerSheet {
    * the content of that revision.
    */
   details?: { revision: number; content?: CharacterDetails };
+  /** The stat block's attacks (an imported sheet's weapons), actions first; absent without a library creature. */
+  attacks?: PlayerAttack[];
+  /** Save and skill bonuses from the stat block, for rolls without the full sheet; absent without one. */
+  checks?: { saves: Record<Ability, number>; skills: Record<Skill, number> };
+  /** Exhaustion level 1 to 6 while `conditions` holds exhaustion; other views get only the condition. */
+  exhaustion?: number;
 }
 
-/** A character's full sheet and the library details of its spells by library spell id. */
+/** One attack the character can roll: to hit, damage and how far it reaches. */
+export type PlayerAttack = Pick<AttackRoll, 'toHit' | 'reachFt' | 'rangeFt' | 'damage'> & {
+  name: string;
+  /** Listed among the stat block's bonus actions. */
+  bonusAction: boolean;
+};
+
+/** What the Inventory tab shows of a library item besides the sheet's name and count. */
+export type SheetItemInfo = Pick<Item, 'type' | 'rarity' | 'attunement' | 'description'>;
+
+/**
+ * A character's full sheet and the library details of its spells by library spell id; in its player's view
+ * also those of its items by the name the sheet gives them.
+ */
 export interface CharacterDetails {
   sheet: CharacterSheet;
   spells: Record<string, SheetSpellInfo>;
+  items?: Record<string, SheetItemInfo>;
 }
 
 /** A chat line as a view sees it. */
@@ -110,6 +151,8 @@ export interface PlayerChatLine {
   /** `roll`: a roll shared with everyone. */
   kind: ChatLine['kind'];
   text: string;
+  /** A roll line's total. */
+  total?: number;
   /** A whisper between this view and the DM. */
   whisper: boolean;
 }
@@ -186,8 +229,11 @@ export type SyncPayload =
   | { type: 'point'; at: MapPoint }
   /** Player asks to move their own token; the DM applies it with the movement rules. */
   | { type: 'move'; combatantId: string; to: MapPoint }
-  /** The DM's result of this view's roll, as written into the log. */
-  | { type: 'rolled'; text: string }
+  /**
+   * The DM's result of this view's roll, as written into the log; `total` is the rolled number. `initiative`
+   * marks the answer to this view's `initiative` request.
+   */
+  | { type: 'rolled'; text: string; total?: number; initiative?: true }
   /** Someone pointed at a spot this view can see. */
   | { type: 'ping'; at: MapPoint; by: string }
   /** Handout to show over the map; null hides it. */
@@ -207,19 +253,29 @@ export type SyncPayload =
   /** The character's private notes as the DM stored them. */
   | { type: 'notes'; text: string }
   /**
-   * Short news for this view from the DM app, e.g. that a sheet edit waits for the DM. `settles`: the sheet edit
-   * it answers for good (accepted, declined, refused or withdrawn), so the sheet stops showing it as waiting.
+   * Short news for this view from the DM app, e.g. that a sheet edit waits for the DM. `settles`: the change it
+   * answers for good (accepted, declined, refused or withdrawn), so the sheet stops showing it as waiting.
    */
-  | { type: 'notice'; text: string; settles?: SheetEdit }
+  | { type: 'notice'; text: string; settles?: PlayerChange }
   /** Player writes to everyone or only to the DM. */
   | { type: 'chat'; text: string; to: 'all' | 'dm' }
   /** The character's private notes, whole; the DM stores them. */
   | { type: 'note'; text: string }
   /** Player changes a play value of their own character's sheet; the DM checks and applies or queues it. */
-  | { type: 'sheetEdit'; combatantId: string; edit: SheetEdit };
+  | { type: 'sheetEdit'; combatantId: string; edit: SheetEdit }
+  /** Player sets a condition or concentration of their own character; the DM checks and applies or queues it. */
+  | { type: 'selfEffect'; combatantId: string; effect: SelfEffect }
+  /**
+   * Player rolls the initiative the DM asked for (`askInitiative`); the DM app rolls it from the creature's
+   * bonus, so the player only says when.
+   */
+  | { type: 'initiative'; combatantId: string };
 
 /** What players send besides `hello`; the DM gets each one with the view of the link it came over. */
-export type PlayerRequest = Extract<SyncPayload, { type: 'roll' | 'point' | 'move' | 'chat' | 'note' | 'sheetEdit' }>;
+export type PlayerRequest = Extract<
+  SyncPayload,
+  { type: 'roll' | 'point' | 'move' | 'chat' | 'note' | 'sheetEdit' | 'selfEffect' | 'initiative' }
+>;
 
 export interface SyncMessage {
   protocol: typeof SYNC_PROTOCOL_VERSION;
@@ -267,6 +323,12 @@ export const playerMessageSchema = z.strictObject({
       combatantId: z.string().regex(RELAY_VIEW_PATTERN),
       edit: sheetEditSchema,
     }),
+    z.strictObject({
+      type: z.literal('selfEffect'),
+      combatantId: z.string().regex(RELAY_VIEW_PATTERN),
+      effect: selfEffectSchema,
+    }),
+    z.strictObject({ type: z.literal('initiative'), combatantId: z.string().regex(RELAY_VIEW_PATTERN) }),
   ]),
 });
 
@@ -279,13 +341,15 @@ const CHARACTER_ONLY: Record<z.infer<typeof playerMessageSchema>['payload']['typ
   chat: true,
   note: true,
   sheetEdit: true,
+  selfEffect: true,
+  initiative: true,
 };
 
 /**
  * A player's message as the LAN server and the relay forward it to the DM: rebuilt from the validated fields
- * only, so the DM never sees smuggled data. Rolls, moves, chat, notes and sheet edits need a character's view,
- * and moves and sheet edits only name the view's own character; the DM checks everything else of an edit. Null
- * for anything else; `rebuild_player_message` in `src-tauri/src/lan.rs` mirrors it.
+ * only, so the DM never sees smuggled data. Rolls, moves, chat, notes, sheet edits, own conditions and
+ * initiative need a character's view, and those naming a combatant only name the view's own character; the DM
+ * checks everything else. Null for anything else; `rebuild_player_message` in `src-tauri/src/lan.rs` mirrors it.
  */
 export function rebuildPlayerMessage(text: string, view: string): string | null {
   let parsed: unknown;
@@ -301,7 +365,7 @@ export function rebuildPlayerMessage(text: string, view: string): string | null 
   const allowed =
     payload !== undefined &&
     !(CHARACTER_ONLY[payload.type] && view === PARTY_VIEW) &&
-    ((payload.type !== 'move' && payload.type !== 'sheetEdit') || payload.combatantId === view);
+    (!('combatantId' in payload) || payload.combatantId === view);
   return allowed ? JSON.stringify({ protocol: message!.protocol, from: 'player', payload }) : null;
 }
 

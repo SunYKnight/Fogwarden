@@ -135,11 +135,13 @@ export function createEncounter(name: string, campaignId: string, map: DocRef | 
     combatants: [],
     markers: [],
     openingStates: {},
+    lightStates: {},
     fog: { cellsPerSquare: 2, exploredBy: {}, revealedByDm: '', hiddenByDm: '' },
     log: [],
     chat: [],
     notes: '',
     atmosphere: defaultAtmosphere(),
     playersMoveTokens: false,
+    initiativeAsked: [],
   };
 }

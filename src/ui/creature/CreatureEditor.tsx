@@ -14,16 +14,16 @@ import {
   type AssetRef,
   type Creature,
 } from '@/core/model';
-import { abilityModifier, formatCr, formatModifier, proficiencyBonusForCr, xpForCr } from '@/core/rules/abilities';
+import { abilityModifier, formatCr, formatModifier, xpForCr } from '@/core/rules/abilities';
 import { averageDice, parseDice } from '@/core/rules/dice';
 import { useAppStore } from '@/state/appStore';
 import { AssetImage } from '../components/AssetImage';
 import { CheckboxField, Field, NumberField, SelectField, TextField } from '../components/fields';
 import { Section } from '../kit';
 import { PictureLibraryDialog } from '../library/PictureLibraryDialog';
-import { ListField, OptionalNumberField } from './creatureFields';
+import { ListField, OptionalNumberField, OptionalNumberInput } from './creatureFields';
 import { ActionListEditor, LegendaryListEditor, TraitListEditor } from './EntryEditors';
-import { titleCase } from './StatBlock';
+import { creatureProficiency, titleCase } from './StatBlock';
 
 const CR_VALUES = [0, 0.125, 0.25, 0.5, ...Array.from({ length: 30 }, (_, i) => i + 1)].map(String);
 
@@ -115,17 +115,19 @@ function BasicsSection({ c, change }: { c: Creature; change: Change }) {
         value={c.alignmentText}
         onChange={(v) => change((d) => void (d.alignmentText = v))}
       />
-      <details>
-        <summary className="muted">Alignment weights (used when spawning)</summary>
-        {ALIGNMENTS.map((a) => (
-          <OptionalNumberField
-            key={a}
-            label={titleCase(a)}
-            value={c.alignmentWeights[a]}
-            onChange={(v) => change((d) => setEntry(d.alignmentWeights, a, v === undefined ? v : Math.max(0, v)))}
-          />
-        ))}
-      </details>
+      {c.kind !== 'player' && (
+        <details>
+          <summary className="muted">Alignment weights (used when spawning)</summary>
+          {ALIGNMENTS.map((a) => (
+            <OptionalNumberField
+              key={a}
+              label={titleCase(a)}
+              value={c.alignmentWeights[a]}
+              onChange={(v) => change((d) => setEntry(d.alignmentWeights, a, v === undefined ? v : Math.max(0, v)))}
+            />
+          ))}
+        </details>
+      )}
       <ListField label="Tags" value={c.tags} onChange={(v) => change((d) => void (d.tags = v))} />
       <TextField label="Source" value={c.source} onChange={(v) => change((d) => void (d.source = v))} />
       <TextField label="License" value={c.license} onChange={(v) => change((d) => void (d.license = v))} />
@@ -186,15 +188,20 @@ function DefenseSection({ c, change }: { c: Creature; change: Change }) {
           </button>
         </div>
       </Field>
-      {SPEEDS.map((s) => (
-        <OptionalNumberField
-          key={s}
-          label={`Speed ${s}`}
-          suffix="ft"
-          value={c.speeds[s]}
-          onChange={(v) => change((d) => setEntry(d.speeds, s, v === undefined ? v : Math.max(0, v)))}
-        />
-      ))}
+      <Field label="Speeds (ft)">
+        <div className="speed-row">
+          {SPEEDS.map((s) => (
+            <label key={s} className="speed-field">
+              <span className="muted small">{titleCase(s)}</span>
+              <OptionalNumberInput
+                label={`Speed ${s}`}
+                value={c.speeds[s]}
+                onChange={(v) => change((d) => setEntry(d.speeds, s, v === undefined ? v : Math.max(0, v)))}
+              />
+            </label>
+          ))}
+        </div>
+      </Field>
       <CheckboxField label="Hover" value={c.hover} onChange={(v) => change((d) => void (d.hover = v))} />
       <ListField
         label="Vulnerabilities"
@@ -235,7 +242,7 @@ function DefenseSection({ c, change }: { c: Creature; change: Change }) {
 }
 
 function AbilitiesSection({ c, change }: { c: Creature; change: Change }) {
-  const pb = proficiencyBonusForCr(c.challenge);
+  const pb = creatureProficiency(c);
   return (
     <Section title="Abilities, saves and skills" collapsible>
       {ABILITIES.map((a) => (
@@ -274,8 +281,10 @@ function AbilitiesSection({ c, change }: { c: Creature; change: Change }) {
 }
 
 function SensesSection({ c, change }: { c: Creature; change: Change }) {
+  // Player characters have a level instead (Basics); challenge and XP are a monster's.
+  const monster = c.kind !== 'player';
   return (
-    <Section title="Senses, languages and challenge" collapsible>
+    <Section title={monster ? 'Senses, languages and challenge' : 'Senses and languages'} collapsible>
       {SENSES.map((s) => (
         <OptionalNumberField
           key={s}
@@ -291,19 +300,23 @@ function SensesSection({ c, change }: { c: Creature; change: Change }) {
         onChange={(v) => change((d) => void (d.passivePerception = Math.round(v)))}
       />
       <ListField label="Languages" value={c.languages} onChange={(v) => change((d) => void (d.languages = v))} />
-      <SelectField
-        label="Challenge"
-        value={String(c.challenge)}
-        options={CR_VALUES}
-        format={(v) => formatCr(Number(v))}
-        onChange={(v) =>
-          change((d) => {
-            d.challenge = Number(v);
-            d.xp = xpForCr(Number(v));
-          })
-        }
-      />
-      <NumberField label="XP" min={0} value={c.xp} onChange={(v) => change((d) => void (d.xp = Math.round(v)))} />
+      {monster && (
+        <>
+          <SelectField
+            label="Challenge"
+            value={String(c.challenge)}
+            options={CR_VALUES}
+            format={(v) => formatCr(Number(v))}
+            onChange={(v) =>
+              change((d) => {
+                d.challenge = Number(v);
+                d.xp = xpForCr(Number(v));
+              })
+            }
+          />
+          <NumberField label="XP" min={0} value={c.xp} onChange={(v) => change((d) => void (d.xp = Math.round(v)))} />
+        </>
+      )}
     </Section>
   );
 }

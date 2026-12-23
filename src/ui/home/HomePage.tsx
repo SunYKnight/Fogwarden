@@ -15,8 +15,8 @@ import { openCreatureImport, openNewEncounter } from '../library/compendiumUi';
 import { encounterStatus, statusLabel } from '../library/encounterStatus';
 import { isDamFile, isMapSourceFile, useFileDrop } from '../library/fileDrop';
 import { openNewMapWizard } from '../library/NewMapWizard';
-import { LanLine, OnlineLine, WindowLine } from '../shell/PlayerLines';
-import { FirstSteps } from './FirstSteps';
+import { HandOutLine, LanLine, OnlineLine, RequestsLine, WindowLine } from '../shell/PlayerLines';
+import { FirstSteps, useFirstSteps } from './FirstSteps';
 import { homeCampaignId, recentMaps, type MapEntry } from './recent';
 
 const RECENT_LIMIT = 6;
@@ -57,7 +57,8 @@ function useCampaigns(): Loaded | null {
   return loaded;
 }
 
-function ContinueCard({ campaign, encounter }: { campaign: Campaign; encounter: Encounter }) {
+function ContinueCard(props: { campaign: Campaign; encounter: Encounter; accent: boolean }) {
+  const { campaign, encounter, accent } = props;
   const openEncounter = useAppStore((s) => s.openEncounter);
   const reportError = useAppStore((s) => s.reportError);
   const image = useMapImage(encounter.map);
@@ -79,7 +80,7 @@ function ContinueCard({ campaign, encounter }: { campaign: Campaign; encounter: 
           <Button
             icon="play"
             label="Resume"
-            variant="primary"
+            variant={accent ? 'primary' : 'default'}
             onClick={() => openEncounter(locator).catch(reportError)}
           />
         </div>
@@ -176,14 +177,22 @@ function QuickJournal({ campaignId }: { campaignId: string }) {
   );
 }
 
-/** Continue and Next session of one campaign; exactly one button is the accent: the next step. */
-function CampaignDashboard(props: { campaign: Campaign; encounters: Encounter[]; last: EncounterLocator | null }) {
-  const { campaign, encounters, last } = props;
+/**
+ * Continue and Next session of one campaign; with `accent`, exactly one button is the accent: the next step.
+ * Without, the first steps card holds the page's accent.
+ */
+function CampaignDashboard(props: {
+  campaign: Campaign;
+  encounters: Encounter[];
+  last: EncounterLocator | null;
+  accent: boolean;
+}) {
+  const { campaign, encounters, last, accent } = props;
   const running = last?.campaignId === campaign.id ? encounters.find((e) => e.id === last.encounterId) : undefined;
   const upcoming = encounters.filter((e) => e !== running && encounterStatus(e).kind !== 'finished');
   return (
     <>
-      {running && <ContinueCard campaign={campaign} encounter={running} />}
+      {running && <ContinueCard campaign={campaign} encounter={running} accent={accent} />}
       <section className="home-card" aria-label="Next session">
         <div className="home-card-head">
           <h2>Next session</h2>
@@ -191,7 +200,7 @@ function CampaignDashboard(props: { campaign: Campaign; encounters: Encounter[];
           <Button
             icon="plus"
             label="New encounter"
-            variant={running || upcoming.length > 0 ? 'default' : 'primary'}
+            variant={accent && !running && upcoming.length === 0 ? 'primary' : 'default'}
             onClick={() => openNewEncounter(campaign.id)}
           />
         </div>
@@ -201,7 +210,9 @@ function CampaignDashboard(props: { campaign: Campaign; encounters: Encounter[];
             {upcoming.length === 0 ? (
               <span className="muted">Nothing prepared yet: add the fights of the next session.</span>
             ) : (
-              upcoming.map((e, i) => <UpcomingEncounter key={e.id} encounter={e} primary={!running && i === 0} />)
+              upcoming.map((e, i) => (
+                <UpcomingEncounter key={e.id} encounter={e} primary={accent && !running && i === 0} />
+              ))
             )}
           </div>
           <div className="col">
@@ -246,8 +257,10 @@ function PlayerServers() {
       </div>
       <div className="col">
         <WindowLine />
-        <LanLine linksOpen={false} />
+        <LanLine />
         <OnlineLine />
+        <HandOutLine />
+        <RequestsLine />
       </div>
     </section>
   );
@@ -311,6 +324,7 @@ export function HomePage() {
   const campaignId = loaded && homeCampaignId(loaded.campaigns, loaded.encounters, picked, last);
   const campaign = loaded?.campaigns.find((c) => c.id === campaignId);
   const recent = recentMaps(maps, RECENT_LIMIT);
+  const firstSteps = useFirstSteps(loaded?.campaigns ?? null);
   return (
     <div className={dragging ? 'page-frame page-drop dragging' : 'page-frame page-drop'} {...handlers}>
       <PageHeader crumbs={[{ label: 'Home' }]}>
@@ -333,20 +347,28 @@ export function HomePage() {
         <ImportButton />
       </PageHeader>
       <div className="page-body home">
-        <FirstSteps campaigns={loaded?.campaigns ?? null} />
+        <FirstSteps steps={firstSteps} />
         {campaign && loaded ? (
           <CampaignDashboard
             key={campaign.id}
             campaign={campaign}
             encounters={loaded.encounters.filter((e) => e.campaignId === campaign.id)}
             last={last}
+            accent={firstSteps === null}
           />
         ) : (
           loaded && (
             <EmptyState
               icon="swords"
               title="No campaigns yet."
-              action={<Button icon="plus" label="New campaign" variant="primary" onClick={openNewCampaign} />}
+              action={
+                <Button
+                  icon="plus"
+                  label="New campaign"
+                  variant={firstSteps === null ? 'primary' : 'default'}
+                  onClick={openNewCampaign}
+                />
+              }
             >
               A campaign holds the encounters, journal and quests of one group; Home then shows its next session.
             </EmptyState>

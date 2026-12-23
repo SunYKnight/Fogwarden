@@ -13,7 +13,7 @@ export type LayerId = 'image' | 'grid' | 'terrain' | 'walls' | 'rooms' | 'roofs'
 
 export const LAYERS: LayerId[] = ['image', 'grid', 'terrain', 'walls', 'rooms', 'roofs', 'regions', 'lights', 'props'];
 
-export type MapSettingsTab = 'map' | 'grid' | 'lighting';
+export type MapSettingsTab = 'map' | 'grid' | 'walls' | 'lighting';
 
 export type Selection = {
   kind: 'wall' | 'opening' | 'room' | 'region' | 'light' | 'prop';
@@ -37,6 +37,8 @@ interface EditorState {
   /** Step tab shown in the tool bar. */
   step: EditorStep;
   selection: Selection;
+  /** Further walls edited together with a selected wall (Shift+click); emptied by every new selection. */
+  alsoWalls: string[];
   /** Steps whose first-visit hint was dismissed or left; kept across maps for the session. */
   helpSeen: Record<EditorStep, boolean>;
   /** Object a click of the select tool would select, highlighted on the map. */
@@ -67,6 +69,8 @@ interface EditorState {
   setTool(id: string, step?: EditorStep): void;
   setStep(step: EditorStep): void;
   select(selection: Selection): void;
+  /** Adds a wall to the selected wall's group or takes it out again. */
+  toggleAlsoWall(id: string): void;
   dismissHelp(step: EditorStep): void;
   setHover(hover: HitTag | null): void;
   setPointer(pointer: MapPoint | null): void;
@@ -113,6 +117,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   activeTool: 'select',
   step: 'ground',
   selection: null,
+  alsoWalls: [],
   helpSeen: { ground: false, walls: false, areas: false, objects: false },
   hover: null,
   pointer: null,
@@ -134,6 +139,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       canRedo: false,
       activeTool: 'select',
       selection: null,
+      alsoWalls: [],
       hover: null,
       pointer: null,
       settingsOpen: false,
@@ -147,6 +153,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       map: null,
       terrain: null,
       selection: null,
+      alsoWalls: [],
       hover: null,
       pointer: null,
       settingsOpen: false,
@@ -229,7 +236,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setTool: (id, step) =>
     set((s) => (step ? { activeTool: id, hover: null, ...stepChange(s, step) } : { activeTool: id, hover: null })),
   setStep: (step) => set((s) => stepChange(s, step)),
-  select: (selection) => set({ selection }),
+  select: (selection) => set({ selection, alsoWalls: [] }),
+  toggleAlsoWall: (id) =>
+    set((s) => ({ alsoWalls: s.alsoWalls.includes(id) ? s.alsoWalls.filter((w) => w !== id) : [...s.alsoWalls, id] })),
   dismissHelp: (step) => set((s) => ({ helpSeen: { ...s.helpSeen, [step]: true } })),
   // Pointer moves repeat the same target; unchanged hovers must not re-render.
   setHover: (hover) => {

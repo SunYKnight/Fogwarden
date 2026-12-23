@@ -1,7 +1,9 @@
-import type { BattleMap, SideMaterial } from '@/core/model';
+import type { BattleMap } from '@/core/model';
+import type { SideLook } from '@/core/sideLooks';
+import type { Storage } from '@/data/storage';
 import { MAX_TEXTURE_PX } from '../loadImageTexture';
-import { sideTexture } from '../materials/sideTextures';
-import type { EncodedImage } from './mapGlb';
+import { SIDE_TEXTURE_URLS } from '../materials/textures';
+import type { EncodedImage, SideImages } from './mapGlb';
 
 // Maps without a battlemap still get a readable grid.
 const BLANK_PX_PER_SQUARE = 100;
@@ -66,10 +68,39 @@ export async function renderMapPicture(
   return { bytes: new Uint8Array(await blob.arrayBuffer()), mimeType: options.mimeType, pxPerSquare };
 }
 
-/** The tileable wall and cliff texture the 3D view uses, as a PNG. */
-export async function sideTextureImage(material: SideMaterial): Promise<EncodedImage> {
-  const canvas = sideTexture(material).image as HTMLCanvasElement;
-  const { promise, resolve, reject } = Promise.withResolvers<Blob>();
-  canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error(`Cannot encode the ${material} texture`))));
-  return { bytes: new Uint8Array(await (await promise).arrayBuffer()), mimeType: 'image/png' };
+// glTF holds PNG and JPEG only: the bundled WebP pictures, and whatever
+// format the DM's own have, are drawn and encoded again.
+async function jpegOf(url: string, name: string): Promise<EncodedImage> {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`The ${name} texture could not be read (${response.status})`);
+  }
+  const bitmap = await createImageBitmap(await response.blob());
+  try {
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext('2d');
+    if (!context) {
+      throw new Error('This system cannot draw images off screen to export the map');
+    }
+    context.drawImage(bitmap, 0, 0);
+    const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: JPEG_QUALITY });
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), mimeType: 'image/jpeg' };
+  } finally {
+    bitmap.close();
+  }
+}
+
+/** The pictures the 3D view tiles on steep faces showing `look`, which is not the projected battlemap. */
+export async function sideImages(look: SideLook, storage: Storage): Promise<SideImages> {
+  const { material, texture } = look;
+  let images: SideImages;
+  if (texture) {
+    images = { color: await jpegOf(await storage.assetUrl(texture.asset), texture.name), normal: null };
+  } else if (material !== 'projected') {
+    const urls = SIDE_TEXTURE_URLS[material];
+    images = { color: await jpegOf(urls.color, material), normal: await jpegOf(urls.normal, material) };
+  } else {
+    throw new Error('The projected battlemap has no side texture');
+  }
+  return images;
 }

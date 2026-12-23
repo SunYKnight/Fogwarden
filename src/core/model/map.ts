@@ -12,9 +12,38 @@ import {
 
 export const MAP_SCHEMA_VERSION = 3;
 
-export const SIDE_MATERIALS = ['projected', 'stone', 'brick', 'wood', 'plaster', 'hedge', 'rock', 'metal'] as const;
+/** Built-in looks of steep faces; `projected` keeps the battlemap. New ids are appended, never renamed. */
+export const SIDE_MATERIALS = [
+  'projected',
+  'stone',
+  'brick',
+  'wood',
+  'plaster',
+  'hedge',
+  'rock',
+  'metal',
+  'dungeon-brick',
+  'timber',
+  'sandstone',
+  'ice',
+  'palisade',
+] as const;
 export const sideMaterialSchema = z.enum(SIDE_MATERIALS);
 export type SideMaterial = z.infer<typeof sideMaterialSchema>;
+
+/** The DM's own tiling picture for walls, roofs and cliffs; the file lies in the map's assets folder. */
+export const mapTextureSchema = z.object({
+  id: idSchema,
+  name: z.string(),
+  asset: assetRefSchema,
+  /** Feet one repeat of the picture covers. */
+  sizeFt: z.number().positive(),
+  /** Multiplied onto the picture; white leaves it as it is. */
+  tint: colorSchema,
+});
+export type MapTexture = z.infer<typeof mapTextureSchema>;
+/** Id of an entry of the map's `textures`; an id nothing matches falls back to the built-in material. */
+const textureIdSchema = idSchema.nullable().optional();
 
 export const mapImageSchema = z.object({
   asset: assetRefSchema,
@@ -48,6 +77,8 @@ export const terrainSchema = z.object({
   /** Ground color where no battlemap image covers the terrain. */
   baseColor: colorSchema,
   cliffMaterial: sideMaterialSchema,
+  /** Own texture shown instead of `cliffMaterial`. */
+  cliffTexture: textureIdSchema,
   /** Faces steeper than this angle switch from the projected image to the cliff material. */
   cliffSlopeDeg: z.number().min(10).max(89),
 });
@@ -62,6 +93,10 @@ export const wallSchema = z.object({
   /** Absolute foot elevation of the wall base; null follows the terrain under each vertex. */
   baseFt: z.number().nullable(),
   material: sideMaterialSchema,
+  /** Own texture shown instead of `material`. */
+  texture: textureIdSchema,
+  /** What the wall top shows: the battlemap (default, top view unchanged) or the same as the sides. */
+  top: z.enum(['projected', 'side']).optional(),
   blocksSight: z.boolean(),
   blocksMovement: z.boolean(),
   blocksLight: z.boolean(),
@@ -100,10 +135,13 @@ export const roomSchema = z.object({
   ceilingFt: z.number().positive(),
   roof: z.boolean(),
   roofMaterial: sideMaterialSchema,
+  /** Own texture shown instead of `roofMaterial`. */
+  roofTexture: textureIdSchema,
 });
 export type Room = z.infer<typeof roomSchema>;
 
-export const REGION_KINDS = ['light', 'difficult', 'water', 'hazard', 'note', 'sound'] as const;
+/** `obscured`: fog or smoke nobody sees into, out of or through. */
+export const REGION_KINDS = ['light', 'difficult', 'obscured', 'water', 'hazard', 'note', 'sound'] as const;
 export const regionKindSchema = z.enum(REGION_KINDS);
 export type RegionKind = z.infer<typeof regionKindSchema>;
 
@@ -174,6 +212,8 @@ export const mapSchema = z.object({
   regions: z.array(regionSchema),
   lights: z.array(lightSchema),
   props: z.array(propSchema),
+  /** Own wall, roof and cliff textures; absent in maps without any. */
+  textures: z.array(mapTextureSchema).optional(),
 });
 export type BattleMap = z.infer<typeof mapSchema>;
 

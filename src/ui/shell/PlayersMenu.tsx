@@ -2,14 +2,12 @@ import { countOf } from '@/core/plural';
 import { useAppStore } from '@/state/appStore';
 import { useEncounterStore } from '@/state/encounterStore';
 import { useLanStore } from '@/state/lanStore';
-import { usePlayerUploadStore } from '@/state/playerUploadStore';
 import { useRelayStore } from '@/state/relayStore';
-import { usePlayerDataStore } from '@/sync/playerData';
 import { Button, Icon, Popover } from '../kit';
 import { monitorLabel, usePlayerWindowStore } from '../playerWindow';
-import { PlayerEditsLine } from './PlayerEdits';
-import { LanLine, OnlineLine, WindowLine } from './PlayerLines';
-import { PlayerUploadsLine } from './PlayerUploads';
+import { FeatureSummary } from '../players/FeatureSummary';
+import { useRequestCount } from '../players/RequestsPanel';
+import { HandOutLine, LanLine, OnlineLine, RequestsLine, usePlayersAccent, WindowLine } from './PlayerLines';
 
 /** Short status of how players see the game right now, e.g. "Window on DISPLAY2 · LAN 2 players". */
 function usePlayersStatus(): string {
@@ -17,16 +15,14 @@ function usePlayersStatus(): string {
   const lan = useLanStore((s) => s.info);
   const remoteLink = useRelayStore((s) => s.link);
   const remotePlayers = useRelayStore((s) => s.players);
-  const pictures = usePlayerUploadStore((s) => s.pending.length);
-  const edits = usePlayerDataStore((s) => s.pending.length);
+  const requests = useRequestCount();
   const parts = [
     playerWindow.open && playerWindow.monitor ? `Window on ${monitorLabel(playerWindow.monitor)}` : null,
     playerWindow.open && !playerWindow.monitor ? 'Window' : null,
     lan ? `LAN ${countOf(lan.players, 'player')}` : null,
     remoteLink === 'online' ? `Remote ${countOf(remotePlayers, 'player')}` : null,
     remoteLink === 'connecting' || remoteLink === 'reconnecting' ? 'Remote connecting' : null,
-    pictures > 0 ? `${countOf(pictures, 'picture')} to review` : null,
-    edits > 0 ? `${countOf(edits, 'sheet change')} to review` : null,
+    requests > 0 ? `${countOf(requests, 'request')} to review` : null,
   ].filter((p) => p !== null);
   return parts.length > 0 ? parts.join(' · ') : 'Off';
 }
@@ -46,11 +42,15 @@ function PlayersSee() {
   );
 }
 
-/** Rail entry for the player view: status at a glance and quick actions; setup lives in Settings > Players. */
+/**
+ * Rail entry for the player view: status at a glance and setup (window, LAN, DM link, online, links to hand
+ * out); requests are reviewed on the Play page, more settings live in Settings > Players.
+ */
 export function PlayersMenu() {
   const status = usePlayersStatus();
   const navigate = useAppStore((s) => s.navigate);
   const live = status !== 'Off';
+  const accent = usePlayersAccent();
 
   return (
     <Popover
@@ -64,6 +64,7 @@ export function PlayersMenu() {
           aria-expanded={open}
           aria-label={`Players: ${status}`}
           title={`Players: ${status}`}
+          data-guide="players"
         >
           <span className="rail-icon">
             <Icon name="monitor" size={22} />
@@ -80,12 +81,12 @@ export function PlayersMenu() {
             <span className={live ? 'players-status live' : 'players-status'}>{status}</span>
           </div>
           <PlayersSee />
-          <WindowLine />
-          {/* Links open: the QR code is what phones need to join. */}
-          <LanLine linksOpen />
+          <WindowLine primary={accent === 'window'} />
+          <LanLine />
           <OnlineLine />
-          <PlayerUploadsLine />
-          <PlayerEditsLine />
+          <HandOutLine onOpen={close} primary={accent === 'links'} />
+          <RequestsLine onOpen={close} />
+          <FeatureSummary onOpen={close} />
           <div className="row">
             <Button
               icon="settings"

@@ -19,7 +19,7 @@ import { useAppStore } from '@/state/appStore';
 import { useLibraryStore } from '@/state/libraryStore';
 import { Button, Dialog } from '../kit';
 
-const PICKED_FOLDER: AuroraSource = { list: listFolder, readText: readFileText, readBytes: readFileBytes };
+export const PICKED_FOLDER: AuroraSource = { list: listFolder, readText: readFileText, readBytes: readFileBytes };
 const AURORA_FOLDER = '5e Character Builder';
 
 type Stage =
@@ -30,7 +30,7 @@ type Stage =
   | { step: 'done'; report: AuroraReport };
 
 /** `Documents/5e Character Builder` when it exists, else null (the picker then opens where the OS likes). */
-async function defaultFolder(): Promise<string | null> {
+export async function defaultFolder(): Promise<string | null> {
   const folder = await join(await documentDir(), AURORA_FOLDER);
   // Listing is the only existence check for folders outside the data root.
   return listFolder(folder).then(

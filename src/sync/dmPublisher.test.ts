@@ -1,17 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BitSet } from '@/core/binary';
 import { createCreature, createEncounter, createMap, noPlayerFeatures, PARTY_VIEW, type Combatant } from '@/core/model';
+import type { Item } from '@/core/items';
 import { sheetFromCreature } from '@/core/rules/characterSheet';
 import { FOG_VISIBLE, fogSize, viewFog, type FogSources } from '@/core/vision/fog';
 import { MemoryStorage } from '@/data/memoryStorage';
 import { Repository } from '@/data/repository';
 import { useFogViewStore } from '@/render/fog/fogViewStore';
 import { useAppStore } from '@/state/appStore';
-import { createPc } from '@/state/encounterActions';
+import { createPc, missingInitiative } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
 import { useLibraryStore } from '@/state/libraryStore';
 import { usePingStore } from '@/state/pingStore';
+import { rollInitiativeFor } from '@/ui/encounter/combatantCommands';
 import { appendChat, chatLine, DM_NAME } from './chat';
+import { useConnectedViewsStore } from './connectedViews';
 import { startDmPublisher } from './dmPublisher';
 import { resetPlayerData } from './playerData';
 import type { DmTransport, PlayerRequest, SyncPayload } from './protocol';
@@ -272,6 +275,47 @@ describe('startDmPublisher', () => {
       expect(transport.lastOf(PARTY_VIEW, 'encounter')?.encounter?.sheet).toBeUndefined();
     });
 
+    it('send the library texts of the items the character carries to its own view only', () => {
+      const item = (id: string, description: string): Item => ({
+        id,
+        name: id,
+        type: 'Wondrous item',
+        rarity: 'Uncommon',
+        attunement: 'yes',
+        cost: '',
+        weight: '',
+        source: 'SRD',
+        createdAt: null,
+        updatedAt: null,
+        description,
+      });
+      const entries = [item('cloak', 'Hides the wearer.'), item('ring', 'Never carried.')].map((doc) => ({
+        ref: { area: 'data' as const, id: doc.id },
+        doc,
+        pack: 'library',
+        overrides: [],
+      }));
+      const carried = { name: 'Cloak', item: 'cloak', quantity: 1, equipped: true, attuned: true };
+      useLibraryStore.setState({
+        listings: { ...useLibraryStore.getState().listings, item: { ...library.listings.item, entries } },
+        characterSheets: { thorin: { ...sheet, inventory: [carried] } },
+      });
+      const transport = new FakeTransport([PARTY_VIEW, thorin.id, elara.id]);
+      stop = startDmPublisher([transport]);
+      const details = transport.lastOf(thorin.id, 'encounter')?.encounter?.sheet?.details;
+      expect(details?.content?.items).toEqual({
+        Cloak: { type: 'Wondrous item', rarity: 'Uncommon', attunement: 'yes', description: 'Hides the wearer.' },
+      });
+      transport.hello(elara.id);
+      transport.hello(PARTY_VIEW);
+      expect(sentTo(transport, thorin.id)).not.toContain('Never carried');
+      expect(sentTo(transport, elara.id)).not.toContain('Hides the wearer');
+      expect(sentTo(transport, PARTY_VIEW)).not.toContain('Hides the wearer');
+      useViewLinksStore.setState({ features: { ...useViewLinksStore.getState().features, sheets: false } });
+      transport.hello(thorin.id);
+      expect(transport.lastOf(thorin.id, 'encounter')?.encounter?.sheet?.details).toBeUndefined();
+    });
+
     it('send the sheet text once per change and again to a device that says hello', () => {
       const transport = new FakeTransport([thorin.id]);
       stop = startDmPublisher([transport]);
@@ -342,7 +386,7 @@ describe('startDmPublisher', () => {
     const text = 'Thorin rolls Perception 1d1+2: 3 (1d1 [1] + 2 = 3)';
     expect(useEncounterStore.getState().encounter?.log.at(-1)?.text).toBe(text);
     const answers = transport.sent.filter((s) => s.payload.type === 'rolled');
-    expect(answers).toEqual([{ views: [thorin.id], payload: { type: 'rolled', text } }]);
+    expect(answers).toEqual([{ views: [thorin.id], payload: { type: 'rolled', text, total: 3 } }]);
   });
 
   it("refuses a player's unreadable dice as a notice, not an app error", () => {
@@ -358,5 +402,88 @@ describe('startDmPublisher', () => {
       notify.mockRestore();
       reportError.mockRestore();
     }
+  });
+});
+
+describe('players rolling their own initiative', () => {
+  const encounter = () => useEncounterStore.getState().encounter!;
+  const initiativeOf = (id: string) => encounter().combatants.find((c) => c.id === id)?.initiative;
+  const asked = (transport: FakeTransport, view: string) =>
+    transport.lastOf(view, 'encounter')?.encounter?.askInitiative;
+
+  beforeEach(() => {
+    useViewLinksStore.setState({ features: { ...noPlayerFeatures(), ownInitiative: true } });
+  });
+
+  it("asks connected players' characters and rolls for everyone else", () => {
+    // Elara's player is not connected; the party screen is.
+    const transport = new FakeTransport([PARTY_VIEW, thorin.id]);
+    stop = startDmPublisher([transport]);
+    expect(useConnectedViewsStore.getState().connected).toEqual([PARTY_VIEW, thorin.id].sort());
+    rollInitiativeFor(null);
+    expect(encounter().initiativeAsked).toEqual([thorin.id]);
+    expect(initiativeOf(thorin.id)).toBeNull();
+    expect(initiativeOf(elara.id)).toEqual(expect.any(Number));
+    expect(initiativeOf(goblin.id)).toEqual(expect.any(Number));
+    expect([asked(transport, thorin.id), asked(transport, PARTY_VIEW)]).toEqual([true, undefined]);
+  });
+
+  it('rolls for everyone while the campaign switch is off', () => {
+    useViewLinksStore.setState({ features: noPlayerFeatures() });
+    const transport = new FakeTransport([thorin.id, elara.id]);
+    stop = startDmPublisher([transport]);
+    rollInitiativeFor(null);
+    expect(encounter().initiativeAsked).toEqual([]);
+    expect(initiativeOf(thorin.id)).toEqual(expect.any(Number));
+    expect(asked(transport, thorin.id)).toBeUndefined();
+  });
+
+  it("rolls the asked initiative on the player's word from the creature, as one undo step", () => {
+    const transport = new FakeTransport([thorin.id]);
+    stop = startDmPublisher([transport]);
+    rollInitiativeFor(null);
+    transport.request(thorin.id, { type: 'initiative', combatantId: thorin.id });
+    const rolled = initiativeOf(thorin.id)!;
+    // No Dexterity known: 10, so the roll is the d20 alone.
+    expect(rolled).toBeGreaterThanOrEqual(1);
+    expect(rolled).toBeLessThanOrEqual(20);
+    expect(encounter().initiativeAsked).toEqual([]);
+    const text = `Thorin initiative ${rolled} (1d20 [${rolled}] = ${rolled}) (player)`;
+    expect(encounter().log.at(-1)?.text).toBe(text);
+    expect(transport.lastOf(thorin.id, 'rolled')).toEqual({ type: 'rolled', text, total: rolled, initiative: true });
+    expect(asked(transport, thorin.id)).toBeUndefined();
+    expect(useEncounterStore.getState().undo()).toBe('Initiative of Thorin');
+    expect([initiativeOf(thorin.id), encounter().initiativeAsked]).toEqual([null, [thorin.id]]);
+  });
+
+  it('refuses a roll nobody asked for, for another character or with the switch off', () => {
+    const transport = new FakeTransport([thorin.id, elara.id]);
+    stop = startDmPublisher([transport]);
+    const notify = vi.spyOn(useAppStore.getState(), 'notify').mockImplementation(() => undefined);
+    try {
+      transport.request(thorin.id, { type: 'initiative', combatantId: thorin.id });
+      expect(transport.lastOf(thorin.id, 'notice')?.text).toBe('Not done: the DM did not ask for your initiative');
+      rollInitiativeFor(null);
+      transport.request(elara.id, { type: 'initiative', combatantId: thorin.id });
+      expect(transport.lastOf(elara.id, 'notice')?.text).toBe('Not done: that character is not yours');
+      useViewLinksStore.setState({ features: noPlayerFeatures() });
+      transport.request(thorin.id, { type: 'initiative', combatantId: thorin.id });
+      expect(initiativeOf(thorin.id)).toBeNull();
+      expect(transport.lastOf(thorin.id, 'notice')?.text).toBe('Not done: players do not roll their own initiative');
+    } finally {
+      notify.mockRestore();
+    }
+  });
+
+  it('lets the DM roll for a player who is still missing', () => {
+    const transport = new FakeTransport([thorin.id, elara.id]);
+    stop = startDmPublisher([transport]);
+    rollInitiativeFor(null);
+    expect(missingInitiative(encounter()).map((c) => c.id)).toEqual([thorin.id, elara.id]);
+    rollInitiativeFor([elara.id]);
+    expect(initiativeOf(elara.id)).toEqual(expect.any(Number));
+    expect(encounter().initiativeAsked).toEqual([thorin.id]);
+    expect(missingInitiative(encounter()).map((c) => c.id)).toEqual([thorin.id]);
+    expect(asked(transport, elara.id)).toBeUndefined();
   });
 });

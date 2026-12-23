@@ -4,12 +4,14 @@ import { damMargin, parseDamProject, type DamProject } from '@/core/import/damPr
 import type { DamObjectChoices } from '@/core/import/damObjects';
 import type { ImportedContent, StructureSources } from '@/core/import/importedMap';
 import { isUvttFileName, parseUvtt } from '@/core/import/uvtt';
-import type { BattleMap, Vec2 } from '@/core/model';
+import type { BattleMap, SideMaterial, Vec2 } from '@/core/model';
 import { countOf } from '@/core/plural';
+import { IMPORTED_WALL_MATERIAL } from '@/core/sideLooks';
 import { calibrateFromSquare, fitSquaresToImage, type GridCalibration } from '@/core/terrain/calibration';
 import { useAppStore } from '@/state/appStore';
 import { useLibraryStore } from '@/state/libraryStore';
 import { CheckboxField, NumberField, SliderField, TextField } from '../components/fields';
+import { SidePicker, WallPreview } from '../components/SidePicker';
 import { completeOnboardingStep } from '../home/onboarding';
 import { Button, Dialog, Icon } from '../kit';
 import { openNewEncounter } from './compendiumUi';
@@ -206,6 +208,10 @@ function NewMapWizard({ initialFiles }: { initialFiles: File[] }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [created, setCreated] = useState<BattleMap | null>(null);
   const [busy, setBusy] = useState(false);
+  // The last import's choice is offered again until the DM picks another.
+  const remembered = useAppStore((s) => s.settings?.importedWalls) ?? IMPORTED_WALL_MATERIAL;
+  const [pickedWalls, setPickedWalls] = useState<SideMaterial | null>(null);
+  const wallMaterial = pickedWalls ?? remembered;
   // File reads finish out of order; only the latest request may set the draft.
   const request = useRef(0);
 
@@ -256,6 +262,7 @@ function NewMapWizard({ initialFiles }: { initialFiles: File[] }) {
         content: source.source?.content,
         sources: source.source?.sources,
         project,
+        wallMaterial,
         props: project && objects ? damPropsFor(repository, project, objects) : undefined,
       });
       // Shown at once, so a failing refresh cannot invite a second map.
@@ -264,6 +271,10 @@ function NewMapWizard({ initialFiles }: { initialFiles: File[] }) {
       await useLibraryStore.getState().refresh('map');
       await completeOnboardingStep('mapFromImage');
       useAppStore.getState().notify(`Map "${map.name}" created`);
+      const { settings, setSettings } = useAppStore.getState();
+      if (settings && map.walls.length > 0 && settings.importedWalls !== wallMaterial) {
+        await setSettings({ ...settings, importedWalls: wallMaterial });
+      }
     } finally {
       setBusy(false);
     }
@@ -311,6 +322,8 @@ function NewMapWizard({ initialFiles }: { initialFiles: File[] }) {
       draft={draft}
       onFiles={(files) => loadDraft(readFiles(files, draft), draft)}
       onRename={(name) => draft && setDraft({ ...draft, name })}
+      wallMaterial={wallMaterial}
+      onWallMaterial={setPickedWalls}
     />
   );
   let exportActions = (
@@ -466,9 +479,12 @@ interface ImageStepProps {
   draft: Draft | null;
   onFiles: (files: File[]) => void;
   onRename: (name: string) => void;
+  /** What the sides of an export's walls will show in 3D. */
+  wallMaterial: SideMaterial;
+  onWallMaterial: (material: SideMaterial) => void;
 }
 
-function ImageStep({ draft, onFiles, onRename }: ImageStepProps) {
+function ImageStep({ draft, onFiles, onRename, wallMaterial, onWallMaterial }: ImageStepProps) {
   const input = useRef<HTMLInputElement>(null);
   const { dragging, handlers } = useFileDrop(onFiles);
   const fromName = draft && gridFromFileName(draft.file.name);
@@ -524,6 +540,21 @@ function ImageStep({ draft, onFiles, onRename }: ImageStepProps) {
         <>
           <TextField label="Name" value={draft.name} onChange={onRename} />
           {details}
+        </>
+      )}
+      {source && (
+        <>
+          <SidePicker
+            label="Walls in 3D"
+            value={{ material: wallMaterial, texture: null }}
+            title="What the sides of the imported walls show; change it later per wall or for all in Map settings"
+            onChange={(choice) => onWallMaterial(choice.material)}
+          />
+          <WallPreview material={wallMaterial} />
+          <p className="muted small">
+            Wall tops keep the battlemap, so the top view stays as drawn.
+            {wallMaterial === 'projected' && ' Sides show the battlemap below them, drawn out downwards.'}
+          </p>
         </>
       )}
     </div>

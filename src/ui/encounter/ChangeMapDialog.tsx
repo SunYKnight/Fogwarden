@@ -26,6 +26,7 @@ async function moveEncounter(ref: DocRef | null): Promise<void> {
     d.turnStart = null;
     d.markers = [];
     d.openingStates = {};
+    d.lightStates = {};
     d.fog = { cellsPerSquare: d.fog.cellsPerSquare, exploredBy: {}, revealedByDm: '', hiddenByDm: '' };
     d.combatants.forEach((c) => void (c.position = null));
     addLog(d, 'note', map ? `Map changed to ${map.name}` : 'Map removed');
@@ -80,8 +81,8 @@ export function ChangeMapDialog() {
       }
     >
       <p className="muted">
-        Combatants, initiative and hit points stay. Tokens leave the map for you to place again; fog, opened doors and
-        area templates start over.
+        Combatants, initiative and hit points stay. Tokens leave the map for you to place again; fog, opened doors,
+        switched lights and placed areas start over.
       </p>
       <MapPicker value={picked} onChange={setPicked} />
     </Dialog>

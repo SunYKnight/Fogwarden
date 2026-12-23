@@ -8,6 +8,7 @@ import { MapPicker } from '../components/MapPicker';
 import { StatBlock } from '../creature/StatBlock';
 import { Button, Dialog, Icon } from '../kit';
 import { AttachPortraitsDialog } from './AttachPortraitsDialog';
+import { AuroraBuilderDialog } from './AuroraBuilderDialog';
 import { AuroraImportDialog } from './AuroraImportDialog';
 import { DndApiImportDialog } from './DndApiImportDialog';
 import { closeCompendiumDialog, useCompendiumDialogStore, type CompendiumDialog } from './compendiumUi';
@@ -233,6 +234,7 @@ const DIALOGS: { [K in CompendiumDialog['kind']]: (dialog: DialogOf<K>) => React
   'new-encounter': (d) => <NewEncounterDialog campaignId={d.campaignId} initialMap={d.map} />,
   'attach-portraits': (d) => <AttachPortraitsDialog source={d.source} files={d.files} />,
   'aurora-import': () => <AuroraImportDialog onClose={closeCompendiumDialog} />,
+  'aurora-builder': (d) => <AuroraBuilderDialog characterId={d.characterId} onClose={closeCompendiumDialog} />,
   'dnd5e-api-import': () => <DndApiImportDialog />,
 };
 

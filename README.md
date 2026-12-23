@@ -7,14 +7,18 @@ players a fog-of-war view on a second screen or in any browser on the local netw
   with roofs, regions, lights and imported Blender models (`.glb`/`.gltf`). The image is projected from above onto
   every surface, so the top view still looks like the original map. Roofs do not yet block sight or light from above
   in the players' fog.
-- **Encounters**: initiative, HP, conditions, attack and dice rolls with a log, tokens on the map, area templates,
-  doors, measuring; encounter difficulty, area saves with resistances, timed effects and concentration, monster
-  resources (legendary, recharge, slots), death saves, carried torches, XP and loot at the end of combat. Play's
-  **Change map…** gives an encounter another map.
-- **Libraries**: monsters (stat blocks, also imported from text), player characters, items, spells, area templates,
-  maps, random tables (names, loot, rumours as editable text), a picture library and campaigns. The app ships no
-  monsters: **Import from the D&D 5e API** in the Compendium brings the SRD 5.1 monsters, spells, items and
-  equipment; Aurora Builder characters (and optionally its items, spells and portraits) import into a local pack.
+- **Encounters**: initiative, HP, conditions, attacks that ask for their target and check hit or miss against its AC
+  (with reach and range warnings), dice rolls with a log grouped by round, tokens on the map, area templates, doors,
+  measuring; encounter difficulty, area saves with resistances, timed effects and concentration, monster resources
+  (legendary, recharge, slots), death saves, carried torches, XP and loot at the end of combat. Type a number to
+  damage the selected creatures (`+` heals); Shift+click selects a group. Rules terms explain themselves on hover.
+  Play's **Change map…** gives an encounter another map.
+- **Libraries**: monsters (stat blocks, also imported from text), player characters, items and spells (your own with
+  **New item** / **New spell**, or edited copies of pack entries), area templates, maps, random tables (names, loot,
+  rumours as editable text), a picture library and campaigns. Spell and item names in stat blocks and character
+  sheets open their text. The app ships no monsters: **Import from the D&D 5e API** in the Compendium brings the
+  SRD 5.1 monsters, spells, items and equipment (monster pictures, 580 MB, only when ticked); Aurora Builder
+  characters (and optionally its items, spells and portraits) import into a local pack.
 - **Campaigns**: a party, encounters, a session journal that Play fills with combat events, people and places with
   pictures, quests, and an in-game calendar with rests. Put your group's characters into the campaign's **Party**
   tab (Compendium > Players lists them; Import from Aurora Builder fills it); **+ Add > Add party** then adds them
@@ -176,36 +180,48 @@ an outdated relay and asks you to run the setup again.
 
 ## Player links
 
-In Settings > Players > LAN and in the rail's Players popover, _Link for_ picks a view: **Party** shows what all
+**Hand out links** (Players popover, Home's Players card, Settings > Players or the campaign's Party tab) shows one
+card per character with its QR code and link for LAN and online, ready to show or print. **Party** shows what all
 characters see and have explored, each player character's link only what that character sees and remembers. Every
 party member of the open campaign has a link, also when the character is not in the open encounter; it stays the
 same for the whole campaign and across restarts, so hand each player their link or QR code once. Characters added by
-hand in an encounter get a link for that encounter only. **New link** replaces a view's link and disconnects
+hand in an encounter get a link for that encounter only. **New link** on a card replaces that link and disconnects
 everyone still using the old one. The player window picks its view under Settings > Players > _Shows_; Esc closes
 it.
 
-On a character's link players see their sheet (hit points, AC, speed, conditions, death saves, spell slots) with
-dice you roll and log for them, a "Your turn" banner (phones vibrate), and can hold the map to ping a spot; you ping
-with Alt+click on the Play canvas. In Play's **Table** tab, **Players move their own tokens** lets them drag their
-own token (undo with Ctrl+Z), and **Show to players** shows a picture, video or text from the campaign's
-`handouts/` folder to everyone or one view; the tab also holds Sound, Scene (time of day, weather) and whether your
-camera and the turn order go to the players.
+On a laptop, a character's link shows the map with a side panel (Sheet · Chat · Dice; on phones a bottom sheet):
+the sheet (hit points, AC, speed, conditions, death saves, spell slots), dice you roll and log for them with a roll
+history and a large result on screen, quick rolls for the character's attacks, saves and skills, the turn order
+with "You're up next" and a "Your turn" banner (phones vibrate) with a turn helper (move, action, bonus action,
+reaction and the attacks), a ruler (**Measure** or M) that only they see, and holding the map pings a spot; you
+ping with Alt+click on the Play canvas. The map centres on the player's own token, marked "You", when they connect
+and at their turn; **Find me** does it any time. In Play's **Table** tab, **Players move their own tokens** lets them
+drag their own token (undo with Ctrl+Z), and **Show to players** shows a picture, video or text from the campaign's
+`handouts/` folder to everyone or one view; the tab also holds Sound, Scene (time of day, weather), whether your
+camera and the turn order go to the players (turn order on by default), and what players learn about enemies: their
+names (real, "Enemy 1, 2 …" or none) and their health (hidden by default). **View as** on the Play toolbar shows
+you the map exactly as the party or one character sees it; Esc goes back.
 
-The campaign's **Party** tab switches on more for character links (all off by default, so a table group sees no
-change; the Party link and the player window never show any of it):
+The campaign's Party tab, **What players can do**, switches on more for character links (all off by default, so a
+table group sees no change; the Party link and the player window never show any of it):
 
 - **Full character sheets**: Skills, Spells, Inventory and Features tabs (from the Aurora import, else from the
   stat block) with roll buttons on saves and skills.
 - **Chat**: to everyone or a whisper to you; you answer in Play's Chat tab, to everyone or one character.
 - **Shared rolls**: "Show everyone" puts a player's roll in every character's chat.
 - **Player notes**: a Notes tab saved to `campaigns/<id>/players/<character>/notes.md`; you can read them.
-- **Sheet edits**: off, applied at once, or waiting for your OK in the Players popover (waiting edits are kept in
+- **Sheet edits**: off, applied at once, or waiting for your OK in Play's **Requests** tab (waiting edits are kept in
   `campaigns/<id>/players/<character>/pending.json`, so they survive a restart). Hit points, temp HP, death saves and
   spell slots change the encounter (undo with Ctrl+Z); hit dice, items and coins go to
   `campaigns/<id>/players/<character>/sheet.json`, never into a pack. Your Party tab shows the sheet with the
   player's changes.
-- **Picture uploads**: PNG, JPEG or WebP up to 10 MB; they wait in the Players popover until you accept one as the
+- **Picture uploads**: PNG, JPEG or WebP up to 10 MB; they wait in Play's Requests tab until you accept one as the
   character's portrait or token, and nobody else sees them before.
+- **Own conditions**: players set their conditions and what they concentrate on, at once or after your OK.
+- **Own initiative**: Roll initiative asks connected players to roll; the app rolls 1d20 + Dex for them, so the
+  result can't be faked. The initiative list shows who is still missing, with **Roll for them**.
+
+Requests waiting for you show as a toast and in Play's **Requests** tab, with Accept, Reject and Accept all.
 
 Home's **Players** card shows the player window, LAN and online state at a glance.
 
@@ -348,8 +364,9 @@ keep what an earlier import put into the pack):
 
 - **Player characters** (`creatures/<file name>.txt` with `kind: player` and `level`): AC, hit points, speed,
   ability scores, saves, skills, passive Perception, darkvision, attacks, spell slots and the portrait, computed from
-  the build the way Aurora computes its sheet, with only the portraits they use. Compendium > Players and the Player
-  character tab of the Add combatants dialog list them.
+  the build the way Aurora computes its sheet, with only the portraits they use, and the character file itself
+  (`<id>.dnd5e`) for level-ups in Fogwarden. Compendium > Players and the Player character tab of the Add combatants
+  dialog list them.
 - **Items and magic items** (`items/<id>.md`) and **Spells** (`spells/<id>.md`) for the Compendium tabs Items and
   Spells and for loot at the end of combat; the boxes say how many books they come from;
 - the **Portrait library** (`portraits/`, all race portraits) as the picture library (**Library…** next to a
@@ -357,6 +374,28 @@ keep what an earlier import put into the pack):
 
 Import again after a level-up: the import replaces the ticked parts (ids come from Aurora's element ids and the
 file names). The pack holds book content: it stays on your computer; export and share it only where the books allow.
+
+#### Build and level up characters
+
+**Compendium > Players > Build with Aurora…** (desktop app) creates a player character from Aurora's element files;
+**Level up…** on a selected character with an Aurora build (imported or built here) adds levels. Pick Aurora's
+documents folder (its `custom/` element files) or any folder of element files; they stay loaded for the session.
+
+- New characters: name, class and level, base ability scores (standard array button, point-buy count) and Aurora's
+  options (average hit points, feats, multiclassing and those the element files define).
+- Every choice the race, class, background, feats and features open, from the level they open at: subrace, skills,
+  fighting style, spells, archetype, ability score improvement or feat, languages, personality lines. A choice
+  offers what its rules allow and nothing the character already has (the 2014 and 2024 version of a spell count as
+  one); open choices are marked red. Prepared casters also pick their prepared spells.
+- Level up: the class of the next level (one of yours, or a new one with multiclassing on when both classes'
+  requirements are met), then the new levels' choices; **Show earlier levels** lists the older ones to change.
+- Equipment from the element files' items with quantity and equipped; attacks come from equipped weapons.
+- The stat block beside the form shows the result while you choose. Without average hit points, levels are rolled
+  on saving.
+
+The character goes into My content as stat block, sheet and `library/creatures/<id>.dnd5e` in Aurora's character
+file format. Levelling up a character of the Aurora Builder pack saves the new version into My content, which wins
+over the pack; deleting it brings the pack's version back.
 
 ## Battlemaps from map makers
 

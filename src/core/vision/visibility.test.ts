@@ -13,7 +13,7 @@ import {
   viewFog,
   type FogSources,
 } from './fog';
-import { computeVisibility, type VisionCombatant } from './visibility';
+import { computeVisibility, type VisionArea, type VisionCombatant, type VisionState } from './visibility';
 
 // 10x10 squares, one fog cell each: cell (c, r) centre = (c*5+2.5, r*5+2.5).
 function testMap(ambient: LightLevel = 'bright'): BattleMap {
@@ -235,6 +235,137 @@ describe('light and senses', () => {
     const visible = see(map, [viewer(2.5, 2.5, { senses: { blindsight: 10 } })]);
     expect(visible(2, 0)).toBe(true);
     expect(visible(3, 0)).toBe(false);
+  });
+});
+
+describe('placed areas, fog banks and switched lights', () => {
+  function seeWith(map: BattleMap, combatants: VisionCombatant[], extra: Partial<VisionState>) {
+    const state: VisionState = { openingStates: {}, combatants, cellsPerSquare: 1, ...extra };
+    const bySource = [...computeVisibility(map, HeightField.fromMap(map), state).values()];
+    return (col: number, row: number) => bySource.some((visible) => visible[row * 10 + col] === FOG_VISIBLE);
+  }
+
+  // 10 ft cube over the squares of columns 4-5, rows 4-5.
+  function cube(effect: Pick<VisionArea, 'obscured' | 'light'>): VisionArea {
+    return {
+      shape: 'cube',
+      sizeFt: 10,
+      widthFt: 5,
+      heightFt: 10,
+      origin: { x: 20, y: 25, elevationFt: 0 },
+      directionDeg: 0,
+      ...effect,
+    };
+  }
+  const smoke = cube({ obscured: true, light: null });
+  const darkness = cube({ obscured: false, light: 'magical-darkness' });
+
+  function torch(enabled: boolean, x = 12.5, y = 27.5) {
+    return {
+      id: 'l1',
+      name: 'Brazier',
+      position: { x, y, elevationFt: 5 },
+      brightFt: 30,
+      dimFt: 0,
+      color: '#ffcc88',
+      enabled,
+      attachedTo: null,
+    };
+  }
+
+  it('hides what is inside and behind smoke, not what is beside it', () => {
+    const visible = seeWith(testMap(), [viewer(2.5, 27.5)], { areas: [smoke] });
+    expect(visible(3, 5)).toBe(true);
+    expect(visible(4, 5)).toBe(false);
+    expect(visible(8, 5)).toBe(false);
+    expect(visible(8, 0)).toBe(true);
+    expect(seeWith(testMap(), [viewer(2.5, 27.5)], {})(8, 5)).toBe(true);
+  });
+
+  it('blinds a viewer inside smoke, except for blindsight', () => {
+    const inside = seeWith(testMap(), [viewer(22.5, 22.5)], { areas: [smoke] });
+    expect(inside(4, 4)).toBe(false);
+    expect(inside(5, 5)).toBe(false);
+    expect(inside(0, 0)).toBe(false);
+    const bat = seeWith(testMap(), [viewer(22.5, 22.5, { senses: { blindsight: 10 } })], { areas: [smoke] });
+    expect(bat(5, 4)).toBe(true);
+    expect(bat(6, 4)).toBe(true);
+    expect(bat(7, 4)).toBe(false);
+  });
+
+  it('does not let truesight look into smoke', () => {
+    const visible = seeWith(testMap(), [viewer(2.5, 27.5, { senses: { truesight: 60 } })], { areas: [smoke] });
+    expect(visible(4, 5)).toBe(false);
+  });
+
+  it('lets a flyer look over smoke but not into it', () => {
+    const flyer = { ...viewer(2.5, 27.5), position: { x: 2.5, y: 27.5, elevationFt: 60 } };
+    const visible = seeWith(testMap(), [flyer], { areas: [smoke] });
+    expect(visible(8, 5)).toBe(true);
+    expect(visible(4, 5)).toBe(false);
+  });
+
+  it('treats an obscured map region like placed smoke', () => {
+    const bank = {
+      id: 'r1',
+      name: 'Fog bank',
+      polygon: [
+        { x: 20, y: 0 },
+        { x: 30, y: 0 },
+        { x: 30, y: 50 },
+        { x: 20, y: 50 },
+      ],
+      kind: 'obscured' as const,
+      light: null,
+      color: '#cccccc',
+      hiddenFromPlayers: false,
+      notes: '',
+      sound: null,
+    };
+    const visible = seeWith({ ...testMap(), regions: [bank] }, [viewer(2.5, 2.5)], {});
+    expect(visible(3, 0)).toBe(true);
+    expect(visible(4, 0)).toBe(false);
+    expect(visible(7, 0)).toBe(false);
+  });
+
+  it('hides placed magical darkness from darkvision and a carried light, not from truesight', () => {
+    const light = { name: 'Lantern', brightFt: 30, dimFt: 30, color: '#ffcc88' };
+    const elf = viewer(2.5, 27.5, { senses: { darkvision: 60 }, light });
+    const visible = seeWith(testMap(), [elf], { areas: [darkness] });
+    expect(visible(4, 5)).toBe(false);
+    expect(visible(3, 5)).toBe(true);
+    // Only fog and smoke stop the eye; the lit floor beyond the darkness shows.
+    expect(visible(8, 5)).toBe(true);
+    const seer = seeWith(testMap(), [viewer(2.5, 27.5, { senses: { truesight: 60 } })], { areas: [darkness] });
+    expect(seer(4, 5)).toBe(true);
+  });
+
+  it('lets no light shine out of magical darkness', () => {
+    const map = { ...testMap('darkness'), lights: [torch(true, 22.5, 22.5)] };
+    expect(seeWith(map, [viewer(2.5, 27.5)], {})(1, 5)).toBe(true);
+    expect(seeWith(map, [viewer(2.5, 27.5)], { areas: [darkness] })(1, 5)).toBe(false);
+    const lantern = { name: 'Lantern', brightFt: 30, dimFt: 30, color: '#ffcc88' };
+    const carrier = viewer(22.5, 22.5, { light: lantern });
+    expect(seeWith(testMap('darkness'), [carrier], {})(1, 4)).toBe(true);
+    expect(seeWith(testMap('darkness'), [carrier], { areas: [darkness] })(1, 4)).toBe(false);
+  });
+
+  it("sets a placed area's light over the map's", () => {
+    const daylight = cube({ obscured: false, light: 'bright' });
+    expect(seeWith(testMap('darkness'), [viewer(2.5, 27.5)], {})(4, 5)).toBe(false);
+    expect(seeWith(testMap('darkness'), [viewer(2.5, 27.5)], { areas: [daylight] })(4, 5)).toBe(true);
+    const shade = cube({ obscured: false, light: 'darkness' });
+    expect(seeWith(testMap(), [viewer(2.5, 27.5)], { areas: [shade] })(4, 5)).toBe(false);
+  });
+
+  it('puts out and lights fixed lights through the light states', () => {
+    const lit = { ...testMap('darkness'), lights: [torch(true)] };
+    expect(seeWith(lit, [viewer(2.5, 27.5)], {})(2, 5)).toBe(true);
+    expect(seeWith(lit, [viewer(2.5, 27.5)], { lightStates: { l1: false } })(2, 5)).toBe(false);
+    expect(seeWith(lit, [viewer(2.5, 27.5)], { lightStates: { other: false } })(2, 5)).toBe(true);
+    const out = { ...testMap('darkness'), lights: [torch(false)] };
+    expect(seeWith(out, [viewer(2.5, 27.5)], {})(2, 5)).toBe(false);
+    expect(seeWith(out, [viewer(2.5, 27.5)], { lightStates: { l1: true } })(2, 5)).toBe(true);
   });
 });
 

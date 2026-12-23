@@ -12,8 +12,8 @@ import { conditionSchema, sensesSchema, sizeSchema } from './creature';
 import { areaMarkerSchema } from './marker';
 import { openingStateSchema } from './map';
 
-export const ENCOUNTER_SCHEMA_VERSION = 8;
-export const CAMPAIGN_SCHEMA_VERSION = 4;
+export const ENCOUNTER_SCHEMA_VERSION = 9;
+export const CAMPAIGN_SCHEMA_VERSION = 5;
 
 export const sideSchema = z.enum(['player', 'ally', 'enemy', 'neutral']);
 export type Side = z.infer<typeof sideSchema>;
@@ -101,6 +101,8 @@ export const combatantSchema = z.object({
    * member's id as its own, so the player's link, window view and fog key stay the same in every encounter.
    */
   partyMemberId: idSchema.optional(),
+  /** Exhaustion level 1 to 6 while `conditions` holds exhaustion; absent counts as level 1 there. */
+  exhaustionLevel: z.number().int().min(1).max(6).optional(),
 });
 export type Combatant = z.infer<typeof combatantSchema>;
 
@@ -123,6 +125,8 @@ export const logEntrySchema = z.object({
   at: timestampSchema,
   kind: z.enum(['roll', 'damage', 'heal', 'note', 'turn', 'xp', 'loot', 'death']),
   text: z.string(),
+  /** Dice behind `text`, shown on demand; older entries have none. */
+  detail: z.string().optional(),
 });
 export type LogEntry = z.infer<typeof logEntrySchema>;
 
@@ -143,6 +147,8 @@ export const chatLineSchema = z.object({
   /** `roll`: a roll its player shared with everyone. */
   kind: z.enum(['say', 'roll']),
   text: z.string(),
+  /** A roll line's total, so player screens need not read it from the text. */
+  total: z.number().int().optional(),
 });
 export type ChatLine = z.infer<typeof chatLineSchema>;
 
@@ -192,6 +198,8 @@ export const encounterSchema = z.object({
   markers: z.array(areaMarkerSchema),
   /** Door states changed during play, keyed by opening id; the map document stays untouched. */
   openingStates: z.record(idSchema, openingStateSchema),
+  /** Fixed map lights lit or put out during play, keyed by light id; the map document stays untouched. */
+  lightStates: z.record(idSchema, z.boolean()).default({}),
   fog: fogSchema,
   log: z.array(logEntrySchema),
   /** Chat between the DM and the players' own links, at most `CHAT_MAX_LINES`. */
@@ -200,6 +208,11 @@ export const encounterSchema = z.object({
   atmosphere: atmosphereSchema,
   /** Players may drag their own character's token; each move reaches the DM as an undoable step. */
   playersMoveTokens: z.boolean(),
+  /**
+   * Player characters whose initiative the DM asked their player to roll ('Players roll their own initiative');
+   * the DM app rolls it when the player asks, or the DM rolls for them.
+   */
+  initiativeAsked: z.array(idSchema),
 });
 export type Encounter = z.infer<typeof encounterSchema>;
 
@@ -232,11 +245,24 @@ export const playerFeaturesSchema = z.object({
   playerNotes: z.boolean(),
   /** Players change their sheet's play values: never, at once, or after the DM accepts. */
   sheetEdits: z.enum(SHEET_EDIT_MODES),
+  /** Players set their own character's conditions and concentration: never, at once, or after the DM accepts. */
+  selfEffects: z.enum(SHEET_EDIT_MODES),
+  /** Connected players roll their own initiative when the DM rolls it. */
+  ownInitiative: z.boolean(),
 });
 export type PlayerFeatures = z.infer<typeof playerFeaturesSchema>;
 
 export function noPlayerFeatures(): PlayerFeatures {
-  return { uploads: false, sheets: false, chat: false, sharedRolls: false, playerNotes: false, sheetEdits: 'off' };
+  return {
+    uploads: false,
+    sheets: false,
+    chat: false,
+    sharedRolls: false,
+    playerNotes: false,
+    sheetEdits: 'off',
+    selfEffects: 'off',
+    ownInitiative: false,
+  };
 }
 
 export const campaignSchema = z.object({

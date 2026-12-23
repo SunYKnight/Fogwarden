@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from 'react';
+import { createContext, useContext, useEffect, useState, type ComponentType } from 'react';
 import {
   ABILITIES,
   CURRENCIES,
@@ -45,6 +45,29 @@ export interface SheetTabProps {
 export interface SheetNotes {
   text: string;
   onCommit: ((text: string) => Promise<unknown>) | null;
+}
+
+/** A spell or item name of the sheet with the library id its entry carries (null without one). */
+export interface SheetLinkProps {
+  id: string | null;
+  name: string;
+}
+
+/** Components that render a spell or item name so that it opens the spell's or item's text. */
+export interface SheetLinks {
+  Spell: ComponentType<SheetLinkProps>;
+  Item: ComponentType<SheetLinkProps>;
+}
+
+/**
+ * How the Spells and Inventory tabs link their names: the DM's pages look the text up in the library, the
+ * player's sheet in what the DM sent with it. Null: names are plain text.
+ */
+export const SheetLinksContext = createContext<SheetLinks | null>(null);
+
+function SheetName({ kind, id, name }: SheetLinkProps & { kind: keyof SheetLinks }) {
+  const Link = useContext(SheetLinksContext)?.[kind];
+  return Link ? <Link id={id} name={name} /> : <>{name}</>;
 }
 
 /** A tab of the full sheet, shown while the sheet content is there, or the notes tab, shown with notes. */
@@ -231,7 +254,9 @@ function SpellsTab({ details }: SheetTabProps) {
               return (
                 <details key={`${s.source}:${s.name}`} className="sheet-entry">
                   <summary>
-                    <span className="grow">{s.name}</span>
+                    <span className="grow">
+                      <SheetName kind="Spell" id={s.spell} name={s.name} />
+                    </span>
                     {s.level > 0 && <span className="chip">{STATUS_LABEL[s.status]}</span>}
                   </summary>
                   {info ? (
@@ -311,7 +336,9 @@ function InventoryTab({ details, edit }: SheetTabProps) {
             ) : (
               <span className="sheet-mark">{item.quantity}×</span>
             )}
-            <span className="grow">{item.name}</span>
+            <span className="grow">
+              <SheetName kind="Item" id={item.item} name={item.name} />
+            </span>
             {edit && i < SHEET_ITEMS_MAX ? (
               <EquippedField edit={edit} index={i} equipped={item.equipped} />
             ) : (

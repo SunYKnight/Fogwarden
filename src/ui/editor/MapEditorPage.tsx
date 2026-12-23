@@ -14,6 +14,7 @@ import { useAppStore } from '@/state/appStore';
 import { flushMap } from '@/state/autosave';
 import { LAYERS, useEditorStore, type LayerId } from '@/state/editorStore';
 import { useLibraryStore } from '@/state/libraryStore';
+import { CutawayToggle } from '../components/CutawayToggle';
 import {
   Button,
   EmptyState,
@@ -47,8 +48,8 @@ const STEP_HELP: Record<EditorStep, string> = {
     'Trace the walls of the battlemap image with the Wall tool, then put doors and windows on them. ' +
     'Walls block sight, light and movement for the players.',
   areas:
-    'Turn closed walls into rooms with floor, ceiling and roof, and mark regions: darkness, difficult terrain, ' +
-    'water, hazards or notes for yourself.',
+    'Turn closed walls into rooms with floor, ceiling and roof, and mark regions that are always there: ' +
+    'darkness, fog banks (obscured), difficult terrain, water, hazards or notes for yourself.',
   objects:
     'Place light sources such as torches and lanterns, and 3D props from .glb or .gltf files ' +
     '(or drop the file onto the map).',
@@ -157,6 +158,7 @@ function EditorHeader({ map }: { map: BattleMap }) {
           onClick={() => setCamera('perspective')}
         />
       </div>
+      {camera === 'perspective' && <CutawayToggle header />}
       <Button
         icon="eye"
         label="Player look"

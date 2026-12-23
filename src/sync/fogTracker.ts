@@ -3,7 +3,7 @@ import { sceneLightLevel } from '@/core/atmosphere/timeOfDay';
 import type { BattleMap, Encounter, Fog, LightLevel } from '@/core/model';
 import type { HeightField } from '@/core/terrain/heightfield';
 import { exploreBySource, fogSize, readEncounterFog, readFogBits, viewFog, type FogSources } from '@/core/vision/fog';
-import type { VisionState } from '@/core/vision/visibility';
+import { visionAreas, type VisionState } from '@/core/vision/visibility';
 import { useFogViewStore } from '@/render/fog/fogViewStore';
 import { useAppStore } from '@/state/appStore';
 import { useCalendarStore } from '@/state/calendarStore';
@@ -26,6 +26,8 @@ function visionState(encounter: Encounter): VisionState {
       light,
     })),
     cellsPerSquare: encounter.fog.cellsPerSquare,
+    lightStates: encounter.lightStates,
+    areas: visionAreas(encounter.markers),
   };
 }
 

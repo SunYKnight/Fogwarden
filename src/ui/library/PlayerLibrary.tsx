@@ -8,7 +8,7 @@ import { useViewLinksStore } from '@/sync/views';
 import { CreatureThumb } from '../creatureTypes/CreatureThumb';
 import { Button, EmptyState, openContextMenu, Section } from '../kit';
 import { DmCharacterSheet } from '../sheet/DmCharacterSheet';
-import { openAuroraImport } from './compendiumUi';
+import { openAuroraBuilder, openAuroraImport } from './compendiumUi';
 import { CreaturePreview, useCreatureActions } from './CreatureLibrary';
 import { OriginBadge } from './OriginBadge';
 
@@ -43,6 +43,13 @@ export function PlayerActions() {
         onClick={() => navigate({ page: 'creature-editor', ref: null, kind: 'player' })}
       />
       <Button
+        icon="user"
+        label="Build with Aurora…"
+        disabled={!desktop}
+        title={desktop ? "Create a character from Aurora Builder's element files" : 'Needs the desktop app'}
+        onClick={() => openAuroraBuilder(null)}
+      />
+      <Button
         icon="upload"
         label="Import from Aurora Builder…"
         disabled={!desktop}
@@ -72,6 +79,20 @@ export function PlayerLibrary() {
       ignore = true;
     };
   }, [repository, reportError]);
+
+  // Only characters with an Aurora build (imported or built here) can level up in the builder.
+  const [buildOf, setBuildOf] = useState<string | null>(null);
+  useEffect(() => {
+    let ignore = false;
+    if (selectedId !== null) {
+      repository.characterBuild(selectedId).then((text) => {
+        if (!ignore) setBuildOf(text === null ? null : selectedId);
+      }, reportError);
+    }
+    return () => {
+      ignore = true;
+    };
+  }, [repository, reportError, selectedId, listing]);
 
   const characters = useMemo(
     () => listing.listed.filter((e) => e.doc.kind === 'player').sort((a, b) => a.doc.name.localeCompare(b.doc.name)),
@@ -151,6 +172,12 @@ export function PlayerLibrary() {
                 ? `In the party of ${selectedParties.join(', ')}.`
                 : 'In no campaign party yet.'}
             </p>
+            {buildOf === selected.ref.id && isTauri() && (
+              <div className="row">
+                <Button icon="next" label="Level up…" onClick={() => openAuroraBuilder(selected.ref.id)} />
+                <span className="muted small">With Aurora Builder&apos;s element files; saves into My content.</span>
+              </div>
+            )}
             <Section title="Character sheet" collapsible defaultOpen={false}>
               <DmCharacterSheet creature={selected.doc} campaignId={member && linked?.id} view={member?.id} />
             </Section>

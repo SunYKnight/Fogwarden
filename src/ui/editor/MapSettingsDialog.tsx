@@ -1,19 +1,28 @@
 import { useRef, useState, type ComponentType } from 'react';
 import { isVideoFile, mediaTitle, VIDEO_ACCEPT } from '@/core/atmosphere/media';
 import { imageSize } from '@/core/imageSize';
-import { SIDE_MATERIALS, lightLevelSchema } from '@/core/model';
+import { lightLevelSchema } from '@/core/model';
+import { countOf } from '@/core/plural';
+import { cliffChoice, IMPORTED_WALL_MATERIAL, wallChoice } from '@/core/sideLooks';
+import { useOwnTextures } from '@/editor/tools/structure/ownTextures';
+import { WALL_TOP_LABEL, WALL_TOPS } from '@/editor/tools/structure/propertyFields';
 import { GridFields } from '@/editor/tools/terrain/calibrate';
 import { useAppStore } from '@/state/appStore';
 import { useEditorStore, type MapSettingsTab } from '@/state/editorStore';
 import { ColorField, NumberField, SelectField, TextField } from '../components/fields';
+import { SidePicker, WallPreview } from '../components/SidePicker';
 import { ListField } from '../creature/creatureFields';
 import { Button, Dialog, Section, Tabs, type TabSpec } from '../kit';
 
 const SETTINGS_TABS: TabSpec<MapSettingsTab>[] = [
   { id: 'map', label: 'Map', icon: 'map' },
   { id: 'grid', label: 'Grid', icon: 'grid' },
+  { id: 'walls', label: 'Wall look', icon: 'wall' },
   { id: 'lighting', label: 'Lighting & ground', icon: 'sun' },
 ];
+
+const MIXED = 'mixed' as const;
+const ALL_TOPS_LABEL = { ...WALL_TOP_LABEL, [MIXED]: 'Mixed' };
 
 const PICTURE_ACCEPT = 'image/png,image/jpeg,image/webp';
 
@@ -106,9 +115,83 @@ function MapFields() {
   );
 }
 
+/** One look for every wall of this map, and the material the walls of future imports wear. */
+function WallLookFields() {
+  const map = useEditorStore((s) => s.map);
+  const edit = useEditorStore((s) => s.edit);
+  const settings = useAppStore((s) => s.settings);
+  const own = useOwnTextures();
+  if (!map) {
+    throw new Error('WallLookFields needs an open map');
+  }
+  const first = map.walls[0];
+  const choice = first ? wallChoice(first) : null;
+  const sameLook = map.walls.every((w) => w.material === choice?.material && (w.texture ?? null) === choice?.texture);
+  const top = first?.top ?? 'projected';
+  const tops = map.walls.every((w) => (w.top ?? 'projected') === top) ? top : MIXED;
+  const imported = settings?.importedWalls ?? IMPORTED_WALL_MATERIAL;
+  return (
+    <>
+      <Section title="This map">
+        {first ? (
+          <>
+            <SidePicker
+              label="Set all walls to"
+              value={sameLook ? choice : null}
+              own={own}
+              onChange={({ material, texture }) =>
+                edit('Set all walls', (d) => {
+                  for (const wall of d.walls) {
+                    Object.assign(wall, { material, texture });
+                  }
+                })
+              }
+            />
+            <SelectField
+              label="Wall tops"
+              value={tops}
+              options={tops === MIXED ? [MIXED, ...WALL_TOPS] : WALL_TOPS}
+              format={(v) => ALL_TOPS_LABEL[v]}
+              onChange={(v) =>
+                edit('Set all wall tops', (d) => {
+                  for (const wall of d.walls) {
+                    wall.top = v === MIXED ? wall.top : v;
+                  }
+                })
+              }
+            />
+            <p className="muted small">
+              Changes {countOf(map.walls.length, 'wall')}; undo brings the former looks back. For some walls only,
+              select one and Shift+click the others.
+            </p>
+          </>
+        ) : (
+          <p className="muted">This map has no walls yet.</p>
+        )}
+      </Section>
+      <Section title="Imported maps">
+        <SidePicker
+          label="Imported walls use"
+          value={{ material: imported, texture: null }}
+          onChange={({ material }) => {
+            const { setSettings, reportError } = useAppStore.getState();
+            if (settings) setSettings({ ...settings, importedWalls: material }).catch(reportError);
+          }}
+        />
+        <WallPreview material={imported} />
+        <p className="muted small">
+          For the maps you import from now on (Universal VTT, Dungeon Alchemist); the new map wizard offers it as its
+          choice. Wall tops keep the battlemap.
+        </p>
+      </Section>
+    </>
+  );
+}
+
 function LightingFields() {
   const map = useEditorStore((s) => s.map);
   const edit = useEditorStore((s) => s.edit);
+  const own = useOwnTextures();
   if (!map) {
     throw new Error('LightingFields needs an open map');
   }
@@ -125,11 +208,15 @@ function LightingFields() {
         value={map.terrain.baseColor}
         onChange={(v) => edit('Ground color', (d) => void (d.terrain.baseColor = v))}
       />
-      <SelectField
+      <SidePicker
         label="Cliff material"
-        value={map.terrain.cliffMaterial}
-        options={SIDE_MATERIALS}
-        onChange={(v) => edit('Cliff material', (d) => void (d.terrain.cliffMaterial = v))}
+        value={cliffChoice(map)}
+        own={own}
+        onChange={({ material, texture }) =>
+          edit('Cliff material', (d) => {
+            Object.assign(d.terrain, { cliffMaterial: material, cliffTexture: texture });
+          })
+        }
       />
       <NumberField
         label="Cliff from"
@@ -147,6 +234,7 @@ function LightingFields() {
 const TAB_BODIES: Record<MapSettingsTab, ComponentType> = {
   map: MapFields,
   grid: GridFields,
+  walls: WallLookFields,
   lighting: LightingFields,
 };
 

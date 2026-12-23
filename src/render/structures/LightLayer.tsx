@@ -1,10 +1,13 @@
 import { Line } from '@react-three/drei';
 import { useMemo } from 'react';
+import { DoubleSide } from 'three';
 import { defaultGraphicsSettings, type MapLight } from '@/core/model';
 import type { HeightField } from '@/core/terrain/heightfield';
 import { useAppStore } from '@/state/appStore';
 import { useEditorStore } from '@/state/editorStore';
+import { useEncounterUi } from '@/ui/encounter/encounterUiStore';
 import { useMapRender, type HitTag } from '../mapRenderContext';
+import { useLightStates } from '../useLightStates';
 import { circlePoints, drapedPath } from './drape';
 import { noRaycast, useCarriedLights, useCombatantPositions, useLayerVisible } from './hooks';
 
@@ -21,6 +24,16 @@ interface LightGizmoProps {
   terrain: HeightField;
   terrainVersion: number;
 }
+
+interface LightHandleProps {
+  light: MapLight;
+  position: WorldPoint;
+  lit: boolean;
+  hovered: boolean;
+}
+
+const HANDLE_RADIUS_FT = 1.4;
+const HANDLE_OUT_COLOR = '#4a4f5a';
 
 function LightGizmo({ light, position, terrain, terrainVersion }: LightGizmoProps) {
   const [x, , y] = position;
@@ -58,15 +71,46 @@ function LightGizmo({ light, position, terrain, terrainVersion }: LightGizmoProp
 }
 
 /**
+ * The DM's switch of a fixed light in Play: a bulb in the light's colour while lit, grey while out, in a
+ * ring wide enough to click. Drawn over everything, as lights often hang under a roof.
+ */
+function LightHandle({ light, position, lit, hovered }: LightHandleProps) {
+  const hit: HitTag = { kind: 'light', id: light.id };
+  const color = lit ? light.color : HANDLE_OUT_COLOR;
+  const scale = hovered ? 1.25 : 1;
+  return (
+    <group position={position} scale={scale} userData={{ hit }} renderOrder={20}>
+      <mesh>
+        <sphereGeometry args={[HANDLE_RADIUS_FT * 0.55, 12, 8]} />
+        <meshBasicMaterial color={color} depthTest={false} transparent />
+      </mesh>
+      <mesh rotation-x={-Math.PI / 2}>
+        <ringGeometry args={[HANDLE_RADIUS_FT * 0.8, HANDLE_RADIUS_FT, 24]} />
+        <meshBasicMaterial color={lit ? color : '#9aa0aa'} depthTest={false} transparent side={DoubleSide} />
+      </mesh>
+      {lit && (
+        <mesh raycast={noRaycast}>
+          <sphereGeometry args={[HANDLE_RADIUS_FT, 12, 8]} />
+          <meshBasicMaterial color={color} depthTest={false} transparent opacity={0.3} />
+        </mesh>
+      )}
+    </group>
+  );
+}
+
+/**
  * Map lights as shadow-casting point lights: full strength within the bright radius, fading out at
- * bright + dim. Lights attached to a combatant follow its token in play views; the editor draws
- * bulb and radius gizmos.
+ * bright + dim. Lights attached to a combatant follow its token in play views; fixed lights follow the
+ * switches of the encounter (`lightStates`). The editor draws bulb and radius gizmos, the DM's play view a
+ * clickable handle per fixed light.
  */
 export function LightLayer() {
   const { map, terrain, settledTerrainVersion, mode } = useMapRender();
   const visible = useLayerVisible('lights');
   const combatants = useCombatantPositions();
   const carried = useCarriedLights();
+  const states = useLightStates();
+  const hoveredId = useEncounterUi((s) => (s.hover?.kind === 'light' ? s.hover.id : null));
   // Player windows load no settings and keep the defaults.
   const { shadowedLights, shadowMapSizePx } = useAppStore((s) => s.settings?.graphics) ?? defaultGraphicsSettings();
   const placed = [...map.lights, ...carried].flatMap((light) => {
@@ -78,7 +122,7 @@ export function LightLayer() {
     const present = mode === 'editor' || light.attachedTo === null || carrier !== undefined;
     return present ? [{ light, position }] : [];
   });
-  const lit = placed.filter((p) => p.light.enabled);
+  const lit = placed.filter((p) => states[p.light.id] ?? p.light.enabled);
   return visible ? (
     <group>
       {lit.map(({ light, position }, i) => {
@@ -111,6 +155,18 @@ export function LightLayer() {
             terrainVersion={settledTerrainVersion}
           />
         ))}
+      {mode === 'dm' &&
+        placed
+          .filter((p) => p.light.attachedTo === null)
+          .map(({ light, position }) => (
+            <LightHandle
+              key={light.id}
+              light={light}
+              position={position}
+              lit={states[light.id] ?? light.enabled}
+              hovered={hoveredId === light.id}
+            />
+          ))}
     </group>
   ) : null;
 }

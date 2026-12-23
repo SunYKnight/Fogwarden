@@ -13,12 +13,18 @@ export type CompendiumTab = 'creatures' | 'players' | 'items' | 'spells' | 'mark
 
 export type SettingsSection = 'data' | 'players' | 'graphics' | 'audio' | 'rules' | 'content' | 'about';
 
+export type CampaignTab = 'encounters' | 'party' | 'journal' | 'cast' | 'quests' | 'calendar';
+
 export type Route =
   | { page: 'home' }
   | { page: 'maps' }
   | { page: 'map-editor'; map: DocRef }
   | { page: 'compendium'; tab: CompendiumTab; /** Entry shown selected, e.g. picked in Ctrl+K. */ entryId?: string }
-  | { page: 'campaigns'; campaignId: string | null }
+  | {
+      page: 'campaigns';
+      campaignId: string | null;
+      /** Tab shown first; else the campaign page picks. */ tab?: CampaignTab;
+    }
   | { page: 'play' }
   | { page: 'settings'; section?: SettingsSection }
   /** `ref` null starts a new creature of `kind` (default monster). */

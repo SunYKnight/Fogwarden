@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Box3, BoxGeometry, Mesh, MeshStandardMaterial, PropertyBinding, Texture, Vector3, type Object3D } from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import type { BattleMap, Prop, SideMaterial } from '@/core/model';
+import type { BattleMap, MapTexture, Prop, SideMaterial, Wall } from '@/core/model';
 import { encodePng } from '@/core/png';
 import { HeightField } from '@/core/terrain/heightfield';
 import { Repository } from '@/data/repository';
@@ -43,7 +43,17 @@ const SIDE_SHADES: Record<SideMaterial, number> = {
   hedge: 60,
   rock: 110,
   metal: 150,
+  'dungeon-brick': 90,
+  timber: 200,
+  sandstone: 180,
+  ice: 210,
+  palisade: 80,
 };
+const FLAT_NORMAL_SHADE = 128;
+
+function grayPng(shade: number): Promise<Uint8Array> {
+  return encodePng({ width: 4, height: 4, channels: 1, bitDepth: 8, samples: new Uint16Array(16).fill(shade) });
+}
 
 /** Re-imports a GLB in node, where pictures cannot be decoded: textures load as empty placeholders. */
 function parseGlb(bytes: Uint8Array): Promise<GLTF> {
@@ -56,7 +66,11 @@ function parseGlb(bytes: Uint8Array): Promise<GLTF> {
 
 interface GlbJson {
   images: { mimeType: string }[];
-  materials: { name: string; pbrMetallicRoughness?: { baseColorTexture?: { index: number } } }[];
+  materials: {
+    name: string;
+    pbrMetallicRoughness?: { baseColorTexture?: { index: number }; baseColorFactor?: number[] };
+    normalTexture?: { index: number };
+  }[];
   extensionsUsed?: string[];
 }
 
@@ -92,15 +106,10 @@ describe('exportMapGlb', () => {
     const { area, path } = map.image!.asset;
     sources = {
       battlemap: { bytes: await repository.storage.readBytes(area, path), mimeType: 'image/png' },
-      sideImage: async (side) => ({
-        bytes: await encodePng({
-          width: 4,
-          height: 4,
-          channels: 1,
-          bitDepth: 8,
-          samples: new Uint16Array(16).fill(SIDE_SHADES[side]),
-        }),
-        mimeType: 'image/png',
+      // Built-in materials have a normal map, the DM's own pictures none.
+      sideImages: async (look) => ({
+        color: { bytes: await grayPng(SIDE_SHADES[look.material]), mimeType: 'image/png' },
+        normal: look.texture ? null : { bytes: await grayPng(FLAT_NORMAL_SHADE), mimeType: 'image/png' },
       }),
       model: cubeModel,
     };
@@ -112,11 +121,13 @@ describe('exportMapGlb', () => {
     expect(new TextDecoder().decode(bytes.subarray(0, 4))).toBe('glTF');
     const json = glbJson(bytes);
     expect(json.extensionsUsed).toContain('KHR_lights_punctual');
-    // Battlemap, rock skirt, stone wall, wooden door and roof.
-    expect(json.images).toHaveLength(4);
+    // Battlemap; rock skirt, stone wall, wooden door and roof with normal maps.
+    expect(json.images).toHaveLength(7);
     expect(json.images.every((i) => i.mimeType === 'image/png')).toBe(true);
     const textured = json.materials.filter((m) => m.pbrMetallicRoughness?.baseColorTexture).map((m) => m.name);
     expect(textured.sort()).toEqual(['Battlemap', 'Battlemap (both sides)', 'Side rock', 'Side stone', 'Side wood']);
+    const withRelief = json.materials.filter((m) => m.normalTexture).map((m) => m.name);
+    expect(withRelief.sort()).toEqual(['Side rock', 'Side stone', 'Side wood']);
 
     const { scene } = await parseGlb(bytes);
     const root = scene.getObjectByName(PropertyBinding.sanitizeNodeName(map.name))!;
@@ -145,6 +156,60 @@ describe('exportMapGlb', () => {
     expect(bounds.min.y).toBeCloseTo((lowest - 3) * FEET_TO_METERS, 3);
     expect(bounds.max.y).toBeGreaterThan(12 * FEET_TO_METERS);
     expect(bounds.max.y).toBeLessThan(20 * FEET_TO_METERS);
+  });
+
+  it("tiles a wall with the map's own texture along its run, tinted, the top like the sides", async () => {
+    const terrain = HeightField.fromMap(map);
+    const texture: MapTexture = {
+      id: 't1',
+      name: 'Mossy',
+      asset: { area: 'data', path: 'library/maps/m1/assets/mossy.png' },
+      sizeFt: 4,
+      tint: '#808080',
+    };
+    const wall: Wall = {
+      id: 'w1',
+      points: [
+        { x: 10, y: 10 },
+        { x: 30, y: 10 },
+      ],
+      closed: false,
+      heightFt: 10,
+      thicknessFt: 1,
+      baseFt: 0,
+      material: 'stone',
+      texture: 't1',
+      top: 'side',
+      blocksSight: true,
+      blocksMovement: true,
+      blocksLight: true,
+    };
+    const walled = { ...map, walls: [wall], openings: [], rooms: [], props: [], textures: [texture] };
+    const bytes = await exportMapGlb(walled, terrain, sources, { lights: false });
+    const own = glbJson(bytes).materials.find((m) => m.name === 'Side Mossy')!;
+    expect(own.normalTexture).toBeUndefined();
+    // Mid grey in linear light.
+    expect(own.pbrMetallicRoughness?.baseColorFactor?.[0]).toBeCloseTo(0.2159, 3);
+
+    const { scene } = await parseGlb(bytes);
+    const u: number[] = [];
+    const v: number[] = [];
+    scene.getObjectByName('Wall')!.traverse((child) => {
+      if (child instanceof Mesh && (child.material as MeshStandardMaterial).name === 'Side Mossy') {
+        const uv = (child.geometry as BoxGeometry).getAttribute('uv');
+        for (let i = 0; i < uv.count; i++) {
+          u.push(uv.getX(i));
+          v.push(uv.getY(i));
+        }
+      }
+    });
+    // 20 ft of wall are five repeats; the far side runs mirrored.
+    expect(Math.max(...u)).toBeCloseTo(5, 3);
+    expect(Math.min(...u)).toBeCloseTo(-5, 3);
+    // 10 ft up are two and a half repeats, upwards against glTF's v.
+    expect(Math.min(...v)).toBeCloseTo(-2.5, 3);
+    // No face of this wall is left to the battlemap.
+    expect(Math.max(...v)).toBeCloseTo(0.125, 3);
   });
 
   it('places props at their size in meters, with and without the battlemap projected onto them', async () => {

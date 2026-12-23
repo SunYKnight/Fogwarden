@@ -1,9 +1,10 @@
-import { useState } from 'react';
-import type { Encounter } from '@/core/model';
+import { useEffect, useRef, useState } from 'react';
+import type { Encounter, LogEntry } from '@/core/model';
 import { useAppStore } from '@/state/appStore';
 import { addLog } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
 import { Button, confirmDialog } from '../kit';
+import { groupLog, splitDetail } from './logGroups';
 
 const MAX_SHOWN = 200;
 
@@ -11,11 +12,33 @@ function time(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-/** Encounter log, newest first, with a free note input. */
+/** Sentence first; dice and formulas muted, so the outcome reads at a glance. */
+function LogLine({ entry }: { entry: LogEntry }) {
+  return (
+    <div className={`log-entry ${entry.kind}`} title={time(entry.at)}>
+      {splitDetail(entry.text).map((part, i) =>
+        part.detail ? (
+          <span key={i} className="log-detail">
+            {part.text}
+          </span>
+        ) : (
+          part.text
+        ),
+      )}
+      {entry.detail && <div className="log-detail">{entry.detail}</div>}
+    </div>
+  );
+}
+
+/** Encounter log, oldest first under its rounds and scrolled to the newest entry, with a free note input. */
 export function LogPanel({ encounter }: { encounter: Encounter }) {
   const update = useEncounterStore((s) => s.update);
   const [note, setNote] = useState('');
-  const entries = encounter.log.slice(-MAX_SHOWN).reverse();
+  const end = useRef<HTMLDivElement>(null);
+  const groups = groupLog(encounter.log, MAX_SHOWN);
+  const count = encounter.log.length;
+
+  useEffect(() => end.current?.scrollIntoView({ block: 'nearest' }), [count]);
 
   const addNote = () => {
     const text = note.trim();
@@ -27,7 +50,18 @@ export function LogPanel({ encounter }: { encounter: Encounter }) {
 
   return (
     <div className="col log-panel">
-      <div className="row">
+      <div className="log">
+        {count === 0 && <p className="muted small">Rolls, damage, turns and notes show up here.</p>}
+        {groups.map((g, i) => (
+          <section key={`${i}-${g.title}`} className="log-group" aria-label={g.title}>
+            <h4 className="log-round">{g.title}</h4>
+            {g.entries.map((e) => (
+              <LogLine key={e.id} entry={e} />
+            ))}
+          </section>
+        ))}
+      </div>
+      <div className="row" ref={end}>
         <input
           className="grow"
           placeholder="Add a note"
@@ -44,7 +78,7 @@ export function LogPanel({ encounter }: { encounter: Encounter }) {
           label="Clear log"
           iconOnly
           variant="ghost"
-          disabled={encounter.log.length === 0}
+          disabled={count === 0}
           onClick={() => {
             confirmDialog({
               title: 'Clear log',
@@ -56,13 +90,6 @@ export function LogPanel({ encounter }: { encounter: Encounter }) {
               .catch(useAppStore.getState().reportError);
           }}
         />
-      </div>
-      <div className="log">
-        {entries.map((e) => (
-          <div key={e.id} className={`log-entry ${e.kind}`}>
-            <span className="muted small">{time(e.at)}</span> {e.text}
-          </div>
-        ))}
       </div>
     </div>
   );

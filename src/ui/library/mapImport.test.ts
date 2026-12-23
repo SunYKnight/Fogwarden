@@ -154,7 +154,43 @@ describe('saveImportedMap', () => {
     });
     const loaded = await repository.load('map', { area: 'data', id: map.id });
     expect(loaded.rooms).toHaveLength(1);
-    expect(loaded.walls).toMatchObject([{ closed: true, heightFt: 12 }]);
+    // Imported walls wear neutral stone unless the DM chooses otherwise.
+    expect(loaded.walls).toMatchObject([{ closed: true, heightFt: 12, material: 'stone' }]);
+  });
+
+  it('gives imported walls the chosen material, the projected battlemap included', async () => {
+    const repository = new Repository(new MemoryStorage());
+    const wall = {
+      id: 'w1',
+      points: [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+      ],
+      closed: false,
+      heightFt: 10,
+      thicknessFt: 1,
+      baseFt: null,
+      material: 'projected' as const,
+      blocksSight: true,
+      blocksMovement: true,
+      blocksLight: true,
+    };
+    const save = (name: string, wallMaterial?: 'projected' | 'dungeon-brick') =>
+      saveImportedMap(repository, {
+        name,
+        image: { widthPx: 300, heightPx: 300 },
+        calibration: { pxPerSquare: 100, rotationDeg: 0, offsetPx: { x: 0, y: 0 } },
+        content: { ...content, walls: [wall] },
+        wallMaterial,
+        writeImage: async (mapId) => ({
+          asset: await repository.importMapAsset(mapId, 'map.jpg', new Uint8Array([1])),
+          widthPx: 300,
+          heightPx: 300,
+        }),
+      });
+    expect((await save('Default')).walls[0]!.material).toBe('stone');
+    expect((await save('Brick', 'dungeon-brick')).walls[0]!.material).toBe('dungeon-brick');
+    expect((await save('Smeared', 'projected')).walls[0]!.material).toBe('projected');
   });
 
   it('refuses a project that does not fit before writing any file', async () => {
