@@ -20,7 +20,8 @@ import {
 import { newId } from '@/core/model';
 import { CampaignFiles } from '@/data/campaignFiles';
 import { useAppStore } from '@/state/appStore';
-import { saveCampaignCalendar } from '@/state/calendarStore';
+import { updateCampaignCalendar } from '@/state/calendarStore';
+import { inCampaignQueue, onCampaignDocsChanged } from '@/state/campaignDocs';
 import { longRestParty } from '@/sync/partySession';
 import { Field, NumberField, SelectField, TextField } from '../components/fields';
 import { Button, Dialog, EmptyState, Section } from '../kit';
@@ -64,7 +65,14 @@ function DateFields({
   );
 }
 
-function SetDateDialog(props: { calendar: Calendar; onSave: (c: Calendar) => Promise<void>; onClose: () => void }) {
+interface CalendarDialogProps {
+  calendar: Calendar;
+  /** Applies `change` to the stored calendar, which may be newer than the shown one. */
+  onSave: (change: (stored: Calendar) => Calendar) => Promise<unknown>;
+  onClose: () => void;
+}
+
+function SetDateDialog(props: CalendarDialogProps) {
   const { calendar, onSave, onClose } = props;
   const reportError = useAppStore((s) => s.reportError);
   const [now, setNow] = useState(calendar.now);
@@ -79,7 +87,7 @@ function SetDateDialog(props: { calendar: Calendar; onSave: (c: Calendar) => Pro
           <Button
             label="Set"
             variant="primary"
-            onClick={() => onSave({ ...calendar, now }).then(onClose, reportError)}
+            onClick={() => onSave((stored) => ({ ...stored, now })).then(onClose, reportError)}
           />
         </>
       }
@@ -89,7 +97,7 @@ function SetDateDialog(props: { calendar: Calendar; onSave: (c: Calendar) => Pro
   );
 }
 
-function MonthsDialog(props: { calendar: Calendar; onSave: (c: Calendar) => Promise<void>; onClose: () => void }) {
+function MonthsDialog(props: CalendarDialogProps) {
   const { calendar, onSave, onClose } = props;
   const reportError = useAppStore((s) => s.reportError);
   const [yearLabel, setYearLabel] = useState(calendar.yearLabel);
@@ -118,7 +126,10 @@ function MonthsDialog(props: { calendar: Calendar; onSave: (c: Calendar) => Prom
             disabled={'error' in parsed}
             onClick={() =>
               'months' in parsed &&
-              onSave({ ...withMonths(calendar, parsed.months), yearLabel: yearLabel.trim() }).then(onClose, reportError)
+              onSave((stored) => ({
+                ...withMonths(stored, parsed.months),
+                yearLabel: yearLabel.trim(),
+              })).then(onClose, reportError)
             }
           />
         </>
@@ -135,7 +146,7 @@ function MonthsDialog(props: { calendar: Calendar; onSave: (c: Calendar) => Prom
   );
 }
 
-function EventDialog(props: { calendar: Calendar; onSave: (c: Calendar) => Promise<void>; onClose: () => void }) {
+function EventDialog(props: CalendarDialogProps) {
   const { calendar, onSave, onClose } = props;
   const reportError = useAppStore((s) => s.reportError);
   const [event, setEvent] = useState<CalendarEvent>({ id: newId(), at: calendar.now, title: '', notes: '' });
@@ -152,10 +163,10 @@ function EventDialog(props: { calendar: Calendar; onSave: (c: Calendar) => Promi
             variant="primary"
             disabled={event.title.trim() === ''}
             onClick={() =>
-              onSave({ ...calendar, events: [...calendar.events, { ...event, title: event.title.trim() }] }).then(
-                onClose,
-                reportError,
-              )
+              onSave((stored) => ({
+                ...stored,
+                events: [...stored.events, { ...event, title: event.title.trim() }],
+              })).then(onClose, reportError)
             }
           />
         </>
@@ -186,42 +197,66 @@ export function CalendarTab({ campaignId }: CampaignTabProps) {
   const [dialog, setDialog] = useState<OpenDialog>(null);
   // Earlier current times, so a mistaken rest, jump or set date can be taken back.
   const [previous, setPrevious] = useState<CalendarDate[]>([]);
-  // Each step builds on the shown date, so the next waits for the last save.
+  // The buttons wait for the last save, so the shown date is the one they move.
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    new CampaignFiles(repository.storage, campaignId).loadCalendar().then(setCalendar, reportError);
+    let shown = true;
+    const files = new CampaignFiles(repository.storage, campaignId);
+    const load = () => {
+      inCampaignQueue(() => files.loadCalendar()).then((loaded) => {
+        if (shown) setCalendar(loaded);
+      }, reportError);
+    };
+    load();
+    const stop = onCampaignDocsChanged(load);
+    return () => {
+      shown = false;
+      stop();
+    };
   }, [repository, campaignId, reportError]);
 
-  const save = async (next: Calendar) => {
+  const write = async (change: (stored: Calendar | null) => Calendar): Promise<Calendar> => {
     setBusy(true);
     try {
-      setCalendar(await saveCampaignCalendar(campaignId, next));
+      const saved = await updateCampaignCalendar(campaignId, change);
+      setCalendar(saved);
+      return saved;
     } finally {
       setBusy(false);
     }
   };
 
-  const setDate = async (next: Calendar) => {
-    await save(next);
-    setPrevious((p) => [...p, calendar!.now]);
+  const save = (change: (stored: Calendar) => Calendar): Promise<Calendar> =>
+    write((stored) => {
+      if (stored === null) throw new Error('This calendar was deleted in the meantime.');
+      return change(stored);
+    });
+
+  /** Moves the current time; Undo goes back to the stored one it replaced. */
+  const moveTime = async (change: (stored: Calendar) => Calendar): Promise<Calendar> => {
+    const replaced: CalendarDate[] = [];
+    const saved = await save((stored) => {
+      replaced.push(stored.now);
+      return change(stored);
+    });
+    setPrevious((p) => [...p, ...replaced]);
+    return saved;
   };
 
-  const saveMonths = async (next: Calendar) => {
-    await save(next);
+  const saveMonths = async (change: (stored: Calendar) => Calendar) => {
+    await save(change);
     // Earlier dates may lie in months that no longer exist.
     setPrevious([]);
   };
 
   const start = async () => {
-    await save(createCalendar(preset));
+    await write((stored) => stored ?? createCalendar(preset));
     useAppStore.getState().notify('Calendar started', 'success');
   };
 
   const advance = async (step: AdvanceStep) => {
-    const next = advanceCalendar(calendar!, ADVANCE_STEPS[step].minutes);
-    await save(next);
-    setPrevious((p) => [...p, calendar!.now]);
+    const next = await moveTime((stored) => advanceCalendar(stored, ADVANCE_STEPS[step].minutes));
     const rested = step === 'longRest' ? await longRestParty(campaignId) : 0;
     const party = rested > 0 ? '; the party is rested' : '';
     const text = `${ADVANCE_STEPS[step].label}: now ${formatCalendarDate(next, next.now)}${party}`;
@@ -229,12 +264,12 @@ export function CalendarTab({ campaignId }: CampaignTabProps) {
   };
 
   const undo = async () => {
-    await save({ ...calendar!, now: previous[previous.length - 1]! });
+    await save((stored) => ({ ...stored, now: previous[previous.length - 1]! }));
     setPrevious((p) => p.slice(0, -1));
   };
 
   const removeEvent = async (event: CalendarEvent) => {
-    await save({ ...calendar!, events: calendar!.events.filter((e) => e.id !== event.id) });
+    await save((stored) => ({ ...stored, events: stored.events.filter((e) => e.id !== event.id) }));
     useAppStore.getState().notify(`Removed "${event.title}"`, 'success');
   };
 
@@ -314,7 +349,7 @@ export function CalendarTab({ campaignId }: CampaignTabProps) {
         </div>
         {calendar.events.length === 0 && <p className="muted">Festivals, deadlines, appointments.</p>}
       </Section>
-      {dialog === 'date' && <SetDateDialog calendar={calendar} onSave={setDate} onClose={() => setDialog(null)} />}
+      {dialog === 'date' && <SetDateDialog calendar={calendar} onSave={moveTime} onClose={() => setDialog(null)} />}
       {dialog === 'months' && <MonthsDialog calendar={calendar} onSave={saveMonths} onClose={() => setDialog(null)} />}
       {dialog === 'event' && <EventDialog calendar={calendar} onSave={save} onClose={() => setDialog(null)} />}
     </div>

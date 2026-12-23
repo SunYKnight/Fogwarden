@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createCreature } from '@/core/model';
+import { createCreature, createMap } from '@/core/model';
 import { sheetFromCreature } from '@/core/rules/characterSheet';
 import type { CharacterDetails, PlayerEncounter, PlayerInterlude, PlayerSheet } from '@/sync/protocol';
 import { usePlayerStore } from './playerStore';
+import { waitingEdit } from './waitingEdits';
 
 const video = { area: 'data', path: 'videos/intro.mp4' } as const;
 
@@ -20,7 +21,7 @@ describe('usePlayerStore', () => {
     receive({ type: 'rolled', text: 'Thorin rolls 1d20: 7', total: 7 });
     expect(usePlayerStore.getState().initiativeRolled).toBeNull();
 
-    sendInitiative((payload) => sent.push(payload), 'thorin');
+    sendInitiative((payload) => sent.push(payload) > 0, 'thorin');
     expect(sent).toEqual([{ type: 'initiative', combatantId: 'thorin' }]);
     expect(usePlayerStore.getState().initiativeSent).toBe(true);
     // The answer to a dice roll sent just before the ask arrives first.
@@ -31,8 +32,19 @@ describe('usePlayerStore', () => {
     receive({ type: 'rolled', text: 'Thorin rolls 1d20: 3', total: 3 });
     expect(usePlayerStore.getState().initiativeRolled?.total).toBe(14);
 
-    sendInitiative(() => undefined, 'thorin');
+    sendInitiative(() => true, 'thorin');
     receive({ type: 'notice', text: 'Refused: the DM did not ask for your initiative' });
+    expect(usePlayerStore.getState().initiativeSent).toBe(false);
+  });
+
+  it('lets the player ask for initiative again when the ask or its answer was lost', () => {
+    const { receive, sendInitiative } = usePlayerStore.getState();
+    sendInitiative(() => false, 'thorin');
+    expect(usePlayerStore.getState().initiativeSent).toBe(false);
+    sendInitiative(() => true, 'thorin');
+    expect(usePlayerStore.getState().initiativeSent).toBe(true);
+    // A resend after a reconnect starts with the view.
+    receive({ type: 'view', name: 'Party', combatantId: null });
     expect(usePlayerStore.getState().initiativeSent).toBe(false);
   });
 
@@ -111,6 +123,46 @@ describe('usePlayerStore', () => {
     expect(Object.keys(store().waitingEdits)).toEqual(['tempHp:']);
     store().receive({ type: 'view', name: 'Elara', combatantId: 'elara' });
     expect(store().waitingEdits).toEqual({});
+  });
+
+  it("takes the DM's list of waiting edits over its own", () => {
+    const store = usePlayerStore.getState;
+    const hp = { field: 'hp', value: 28 } as const;
+    store().waitForEdit({ field: 'hp', value: 27 }, hp);
+    // Declined while this page was away; death saves still wait.
+    const saves = { field: 'deathSaves', successes: 1, failures: 1 } as const;
+    const before = JSON.stringify({ successes: 0, failures: 1, stable: true });
+    store().receive({ type: 'waitingEdits', edits: [{ edit: saves, before }] });
+    expect(waitingEdit(store().waitingEdits, hp)).toBeNull();
+    expect(waitingEdit(store().waitingEdits, { ...saves, successes: 0 })).toEqual(saves);
+  });
+
+  it("forgets one character's private chat, notes and rolls when the window shows another", () => {
+    const store = usePlayerStore.getState;
+    store().receive({ type: 'view', name: 'Thorin', combatantId: 'thorin' });
+    const whisper = { id: 'w', at: '', by: 'DM', kind: 'say', text: 'Psst', whisper: true } as const;
+    store().receive({ type: 'chatLines', lines: [whisper], reset: true });
+    store().receive({ type: 'notes', text: 'The mayor lies.' });
+    store().receive({ type: 'rolled', text: 'Thorin rolls 1d20: 7', total: 7 });
+    store().receive({ type: 'view', name: 'Elara', combatantId: 'elara' });
+    expect(store()).toMatchObject({ chat: [], notes: null, rollHistory: [], rollShown: null });
+  });
+
+  it('keeps the ground while only the rest of the map changes', () => {
+    const store = usePlayerStore.getState;
+    const full = createMap({ name: '', image: null, squaresX: 2, squaresY: 1, pxPerSquare: 50 });
+    const { heights, ...terrain } = full.terrain;
+    const map = { ...full, terrain };
+    store().receive({ type: 'terrain', revision: 5, heights });
+    store().receive({ type: 'map', revision: 10, map });
+    const ground = store().terrain;
+    expect(ground).not.toBeNull();
+    store().receive({ type: 'map', revision: 11, map: { ...map, ambientLight: 'dim' } });
+    expect(store().map?.ambientLight).toBe('dim');
+    expect(store().terrain).toBe(ground);
+    store().receive({ type: 'terrain', revision: 6, heights });
+    store().receive({ type: 'map', revision: 12, map });
+    expect(store().terrain).not.toBe(ground);
   });
 
   it("keeps rolls once, merges this view's shared roll and shows only rolls that arrive live", () => {

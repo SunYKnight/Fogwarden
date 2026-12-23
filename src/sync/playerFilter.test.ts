@@ -138,6 +138,91 @@ describe('filterMapForPlayers', () => {
     expect(playerMapInputs(map, opened)).not.toBe(playerMapInputs(map, closed));
   });
 
+  it('blanks every name, tag, save and lock the player page never shows', () => {
+    const base = secretMap();
+    const at = { x: 0, y: 0, elevationFt: 0 };
+    const texture = { id: 't', name: 'SECRET texture', asset: { area: 'data' as const, path: 'a.png' }, sizeFt: 5 };
+    const map: BattleMap = {
+      ...base,
+      name: 'SECRET lair',
+      tags: ['SECRET tag'],
+      walls: [
+        {
+          id: 'w1',
+          points: [at, { x: 5, y: 0 }],
+          closed: false,
+          heightFt: 10,
+          thicknessFt: 1,
+          baseFt: null,
+          material: 'stone',
+          blocksSight: false,
+          blocksMovement: false,
+          blocksLight: false,
+        },
+      ],
+      openings: base.openings.map((o) => ({ ...o, state: 'locked' as const })),
+      rooms: [
+        {
+          id: 'r1',
+          name: 'SECRET vault',
+          polygon: [at, at, at],
+          floorFt: null,
+          ceilingFt: 10,
+          roof: true,
+          roofMaterial: 'stone',
+        },
+      ],
+      regions: [
+        ...base.regions.map((r) => ({ ...r, name: 'SECRET region' })),
+        { ...base.regions[1]!, id: 'gloom', kind: 'light' as const, light: 'magical-darkness' as const },
+      ],
+      lights: [
+        {
+          id: 'l1',
+          name: 'SECRET light',
+          position: at,
+          brightFt: 5,
+          dimFt: 5,
+          color: '#ffffff',
+          enabled: true,
+          attachedTo: null,
+        },
+      ],
+      props: [
+        {
+          id: 'p1',
+          name: 'SECRET mimic',
+          asset: { area: 'data', path: 'chest.glb' },
+          position: [0, 0, 0],
+          rotationDeg: [0, 0, 0],
+          scale: [1, 1, 1],
+          projectMap: false,
+          occludesSight: true,
+          blocksMovement: true,
+          walkable: false,
+        },
+      ],
+      textures: [{ ...texture, tint: '#ffffff' }],
+    };
+    // A field a later version adds stays with the DM until it is listed.
+    const later = { ...map, futureNote: 'SECRET field' };
+    const filtered = filterMapForPlayers(later, encounterWith([], { openingStates: { plain: 'locked' } }));
+    expect(JSON.stringify(filtered)).not.toMatch(/SECRET|locked|magical-darkness/);
+    expect(filtered.walls[0]).toMatchObject({ blocksSight: true, blocksMovement: true });
+    expect(filtered.props).toHaveLength(1);
+    expect(filtered.regions.map((r) => r.id)).toEqual(['shown']);
+  });
+
+  it('depends on a hidden combatant only while a light follows it', () => {
+    const map = secretMap();
+    const light = { name: '', position: { x: 0, y: 0, elevationFt: 0 }, brightFt: 5, dimFt: 5, color: '#ffffff' };
+    const lit = { ...map, lights: [{ ...light, id: 'l', enabled: true, attachedTo: 'lurker' }] };
+    const shown = encounterWith([combatant('lurker')]);
+    const hidden = encounterWith([combatant('lurker', { hiddenFromPlayers: true })]);
+    expect(playerMapInputs(map, hidden)).toBe(playerMapInputs(map, shown));
+    expect(playerMapInputs(lit, hidden)).not.toBe(playerMapInputs(lit, shown));
+  });
+
   it('removes lights carried by hidden combatants', () => {
     const light = {
       id: 'torch',
@@ -225,6 +310,7 @@ describe('filterEncounterForPlayers', () => {
       opacity: 0.5,
       visibleToPlayers: true,
       effect: { sight: 'obscured' as const, light: null, difficultTerrain: true, note: 'DC 13 to see the trap' },
+      save: { ability: 'con' as const, dc: 13, damage: '2d6', damageType: 'poison' as const, halfOnSuccess: true },
       sourceCombatantId: 'lurker',
       sourceText: 'Wand of smoke',
       expires: { round: 4, turnOf: 'lurker', at: 'start' as const },
@@ -236,7 +322,7 @@ describe('filterEncounterForPlayers', () => {
     expect(shared!.effect).toEqual({ sight: 'obscured', light: null, difficultTerrain: true, note: '' });
     expect(Object.keys(shared!).sort()).toEqual(
       Object.keys(smoke)
-        .filter((k) => !['sourceCombatantId', 'sourceText', 'expires', 'concentration'].includes(k))
+        .filter((k) => !['save', 'sourceCombatantId', 'sourceText', 'expires', 'concentration'].includes(k))
         .sort(),
     );
   });

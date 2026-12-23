@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { sheetEditTarget, type PendingSheetEdit, type PlayerChange, type PlayerSheetOverlay } from '@/core/model';
 import { useAppStore } from '@/state/appStore';
+import { trackWrites } from '@/state/pendingWrites';
 
 /** A player's sheet edit waiting for the DM in 'approve' mode, with the view it came from. */
 export interface PendingViewEdit extends PendingSheetEdit {
@@ -36,6 +37,7 @@ let requested: { campaignId: string | null; views: Map<string, Promise<void>> } 
 };
 // Each view's last file work; the next one waits, so files land in order.
 const writes = new Map<string, Promise<void>>();
+const track = trackWrites(resetPlayerData);
 
 /** Switches the store to `campaignId`, dropping another campaign's data. */
 function switchCampaign(campaignId: string): void {
@@ -109,7 +111,7 @@ export function storePlayerNotes(campaignId: string, view: string, text: string)
   switchCampaign(campaignId);
   usePlayerDataStore.setState((s) => ({ notes: { ...s.notes, [view]: text } }));
   const { repository } = useAppStore.getState();
-  return queueWrite(campaignId, view, () => repository.storePlayerNotes(campaignId, view, text));
+  return track(queueWrite(campaignId, view, () => repository.storePlayerNotes(campaignId, view, text)));
 }
 
 /** Keeps the player's sheet changes and session state and writes them to the campaign. */
@@ -117,7 +119,7 @@ export function storePlayerSheet(campaignId: string, view: string, overlay: Play
   switchCampaign(campaignId);
   usePlayerDataStore.setState((s) => ({ overlays: { ...s.overlays, [view]: overlay } }));
   const { repository } = useAppStore.getState();
-  return queueWrite(campaignId, view, () => repository.storePlayerSheet(campaignId, view, overlay));
+  return track(queueWrite(campaignId, view, () => repository.storePlayerSheet(campaignId, view, overlay)));
 }
 
 /** The view's sheet overlay once earlier writes landed: the store's while it holds it, else the file's. */
@@ -144,23 +146,25 @@ export function updatePlayerSheet(
   const held = state.campaignId === campaignId ? state.overlays[view] : undefined;
   return held
     ? storePlayerSheet(campaignId, view, change(held))
-    : queueWrite(campaignId, view, async () => {
-        // A load queued before this one may have filled the store by now.
-        const now = usePlayerDataStore.getState();
-        const loaded = now.campaignId === campaignId ? now.overlays[view] : undefined;
-        const next = change(loaded ?? (await repository.loadPlayerSheet(campaignId, view)));
-        if (loaded) {
-          usePlayerDataStore.setState((s) => ({ overlays: { ...s.overlays, [view]: next } }));
-        }
-        await repository.storePlayerSheet(campaignId, view, next);
-      });
+    : track(
+        queueWrite(campaignId, view, async () => {
+          // A load queued before this one may have filled the store by now.
+          const now = usePlayerDataStore.getState();
+          const loaded = now.campaignId === campaignId ? now.overlays[view] : undefined;
+          const next = change(loaded ?? (await repository.loadPlayerSheet(campaignId, view)));
+          if (loaded) {
+            usePlayerDataStore.setState((s) => ({ overlays: { ...s.overlays, [view]: next } }));
+          }
+          await repository.storePlayerSheet(campaignId, view, next);
+        }),
+      );
 }
 
 /** Writes the waiting edits of `view` as the store holds them when the write runs, after any load. */
 function writePending(campaignId: string, view: string): void {
   const { repository, reportError } = useAppStore.getState();
   void ensurePlayerData(campaignId, view);
-  queueWrite(campaignId, view, async () => {
+  const write = queueWrite(campaignId, view, async () => {
     const state = usePlayerDataStore.getState();
     // After a campaign switch the store no longer holds this queue; the
     // file keeps what it had.
@@ -168,7 +172,8 @@ function writePending(campaignId: string, view: string): void {
       const edits = state.pending.filter((p) => p.view === view).map(({ view: _view, ...edit }) => edit);
       await repository.storePlayerPending(campaignId, view, edits);
     }
-  }).catch(reportError);
+  });
+  track(write).catch(reportError);
 }
 
 /** Queues a player's edit for the DM and its file; a newer edit of the same value replaces a queued one. */
@@ -210,7 +215,7 @@ export function sendPlayerNotice(view: string, text: string, settles?: PlayerCha
   }
 }
 
-/** Forgets the loaded views, for tests and a fresh start. */
+/** Forgets the loaded views, e.g. when their files were replaced or another data folder is open. */
 export function resetPlayerData(): void {
   requested = { campaignId: null, views: new Map() };
   writes.clear();

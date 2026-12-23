@@ -1,5 +1,5 @@
 import { OrbitControls, OrthographicCamera, PerspectiveCamera } from '@react-three/drei';
-import { useThree } from '@react-three/fiber';
+import { invalidate, useThree } from '@react-three/fiber';
 import { useEffect, useRef, type ComponentRef } from 'react';
 import { MOUSE, Vector3, type OrthographicCamera as OrthoCam, type PerspectiveCamera as PerspCam } from 'three';
 
@@ -59,6 +59,7 @@ export function CameraRig({ mode, widthFt, depthFt, follow, onChange }: CameraRi
         persp.current.position.set(center.x, distance * 0.8, center.z + distance * 0.75);
       }
       liveControls.update();
+      invalidate();
     }
   }, [mode, widthFt, depthFt, size.width, size.height, follow, liveControls]);
 
@@ -70,6 +71,8 @@ export function CameraRig({ mode, widthFt, depthFt, follow, onChange }: CameraRi
       camera.zoom = follow.zoom;
       camera.updateProjectionMatrix();
       liveControls.update();
+      // The controls report moves, but not a zoom set from outside.
+      invalidate();
     }
   }, [follow, mode, liveControls]);
 

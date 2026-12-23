@@ -14,6 +14,7 @@ import {
   planPolyHaven,
   polyHavenStandIns,
 } from '@/data/polyHaven';
+import { rememberFolder } from '@/data/tauriStorage';
 import { useAppStore } from '@/state/appStore';
 import { useDraft } from '../components/fields';
 import { Button, confirmDialog } from '../kit';
@@ -194,6 +195,7 @@ export function DamObjectsPanel({ project, choices, preview, onChange }: DamObje
   const pickFolder = async () => {
     const folder = await open({ directory: true, title: 'Folder with glTF models' });
     if (folder !== null) {
+      await rememberFolder(folder);
       onChange((prev) => ({ ...prev, modelFolder: folder }));
     }
   };

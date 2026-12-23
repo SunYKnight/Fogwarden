@@ -1,4 +1,5 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { errorMessage } from '@/core/errors';
 import { countOf } from '@/core/plural';
 import { useAppStore } from '@/state/appStore';
 import { usePlayerUploadStore, viewName, type AcceptedUpload, type PendingUpload } from '@/state/playerUploadStore';
@@ -15,19 +16,27 @@ export function useRequestCount(): number {
   return edits + pictures;
 }
 
-/** Runs a call once at a time per row and tells the DM how it went. */
-function useCall(): [boolean, (call: DmCall) => void] {
+/** Runs a call once at a time per row and tells the DM how it went; `problem` is why the last one failed. */
+function useCall(): { busy: boolean; problem: string | null; run: (call: DmCall) => void } {
   const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
   const run = (call: DmCall) => {
     const { notify, reportError } = useAppStore.getState();
     setBusy(true);
+    setProblem(null);
     callDm(call)
-      .then((text) => {
-        if (text !== null) notify(text, 'success');
-      }, reportError)
+      .then(
+        (text) => {
+          if (text !== null) notify(text, 'success');
+        },
+        (error: unknown) => {
+          setProblem(errorMessage(error));
+          reportError(error);
+        },
+      )
       .finally(() => setBusy(false));
   };
-  return [busy, run];
+  return { busy, problem, run };
 }
 
 /** Moves the focus to the row after `row`, else the one before, so keys keep working after it is gone. */
@@ -95,10 +104,11 @@ function RequestRow({ label, thumb, detail, busy, acceptBlocked, acceptHint, onA
 }
 
 function EditRow({ id, text }: { id: string; text: string }) {
-  const [busy, run] = useCall();
+  const { busy, problem, run } = useCall();
   return (
     <RequestRow
       label={text}
+      detail={problem ?? undefined}
       busy={busy}
       acceptBlocked={null}
       acceptHint="Apply it as one undo step; it is dropped if you changed the value meanwhile"
@@ -112,7 +122,7 @@ function EditRow({ id, text }: { id: string; text: string }) {
 function UploadRow({ upload }: { upload: PendingUpload }) {
   const reportError = useAppStore((s) => s.reportError);
   const [preview, setPreview] = useState<string | null | undefined>(undefined);
-  const [busy, run] = useCall();
+  const { busy, run } = useCall();
   const { id } = upload;
 
   useEffect(() => {
@@ -145,7 +155,7 @@ function UploadRow({ upload }: { upload: PendingUpload }) {
 
 /** An accepted picture: the DM may make it the character's portrait or token picture. */
 function AcceptedRow({ accepted }: { accepted: AcceptedUpload }) {
-  const [busy, run] = useCall();
+  const { busy, run } = useCall();
   const who = viewName(accepted.view);
   return (
     <div className="request-row kept">

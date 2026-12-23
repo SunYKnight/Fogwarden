@@ -1,7 +1,8 @@
 //! Version history of the data root: before the app replaces or removes a file, its previous content is kept in
-//! `history/<YYYY-MM-DD>/<relative path>` (the first previous version per file and day). Restores keep the version
-//! they replace in `history/<YYYY-MM-DD> <HH-MM-SS> before restore/`. Contents are stored once in
-//! `history/.objects/<sha256>`; the dated files are hard links to them, so identical versions cost no space.
+//! `history/<YYYY-MM-DD>/<relative path>` (the first previous version per file and day). Restores and removals keep
+//! what they replace or delete in a folder of their own, `history/<YYYY-MM-DD> <HH-MM-SS> before restore/` or
+//! `… before removal/`. Contents are stored once in `history/.objects/<sha256>`; the dated files are hard links to
+//! them, so identical versions cost no space.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -12,11 +13,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::State;
 
+use crate::secrets;
 use crate::storage::{self, Area, StorageError, StorageState};
 
 pub(crate) const HISTORY_DIR: &str = "history";
 const OBJECTS_DIR: &str = ".objects";
 const RESTORE_SUFFIX: &str = " before restore";
+const REMOVAL_SUFFIX: &str = " before removal";
 const DATE_FORMAT: &str = "%Y-%m-%d";
 const TIME_FORMAT: &str = "%H-%M-%S";
 /// Folders older than this many days go on every start.
@@ -76,15 +79,26 @@ pub(crate) fn today() -> String {
     Local::now().format(DATE_FORMAT).to_string()
 }
 
+/// Name of the folder for what an action ending now replaces; `suffix` names the action.
+fn action_folder(suffix: &str) -> String {
+    format!("{}{suffix}", Local::now().format("%Y-%m-%d %H-%M-%S"))
+}
+
+/// The folder for files removed now. The day's folder may hold an earlier version of them already, which would hide
+/// their last content.
+pub(crate) fn removal_folder() -> String {
+    action_folder(REMOVAL_SUFFIX)
+}
+
 /// The day a history folder's versions were kept, None for anything else.
 fn folder_date(name: &str) -> Option<NaiveDate> {
     let date = NaiveDate::parse_from_str(name.get(..10)?, DATE_FORMAT).ok()?;
     let rest = &name[10..];
-    let restore = rest
-        .strip_prefix(' ')
-        .and_then(|r| r.strip_suffix(RESTORE_SUFFIX))
+    let action = [RESTORE_SUFFIX, REMOVAL_SUFFIX]
+        .iter()
+        .find_map(|suffix| rest.strip_prefix(' ')?.strip_suffix(suffix))
         .is_some_and(|time| NaiveTime::parse_from_str(time, TIME_FORMAT).is_ok());
-    (rest.is_empty() || restore).then_some(date)
+    (rest.is_empty() || action).then_some(date)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -196,7 +210,7 @@ pub(crate) fn keep(root: &Path, relative: &Path, replacement: Option<&[u8]>, fol
     Ok(())
 }
 
-/// Keeps every file of `relative`, a file or a folder, before it is removed.
+/// Keeps every file of `relative`, a file or a folder, in `folder` before it is removed.
 pub(crate) fn keep_removed(root: &Path, relative: &Path, folder: &str) -> Result<(), StorageError> {
     let target = root.join(relative);
     let files = if target.is_dir() {
@@ -358,9 +372,10 @@ fn kept_version(root: &Path, file: &RestoreFile) -> Result<PathBuf, StorageError
 /// undone even after earlier changes today, also in the folder `marker`.
 fn restore(root: &Path, files: &[RestoreFile], today: &str, marker: &str) -> Result<(), StorageError> {
     for file in files {
-        let bytes = fs::read(kept_version(root, file)?)?;
-        let target = storage::resolve(root, &file.path)?;
         let relative = Path::new(&file.path);
+        let kept = fs::read(kept_version(root, file)?)?;
+        let bytes = secrets::without_secrets(relative, &kept)?;
+        let target = storage::resolve(root, &file.path)?;
         keep(root, relative, Some(&bytes), today)?;
         keep(root, relative, Some(&bytes), marker)?;
         storage::write_atomic(&target, &bytes)?;
@@ -390,8 +405,7 @@ pub fn history_clean(state: State<'_, StorageState>, older_than_days: u64) -> Re
 
 #[tauri::command(async)]
 pub fn history_restore(state: State<'_, StorageState>, files: Vec<RestoreFile>) -> Result<(), StorageError> {
-    let marker = format!("{}{RESTORE_SUFFIX}", Local::now().format("%Y-%m-%d %H-%M-%S"));
-    restore(&state.root(Area::Data)?, &files, &today(), &marker)
+    restore(&state.root(Area::Data)?, &files, &today(), &action_folder(RESTORE_SUFFIX))
 }
 
 /// Shows the history folder in the OS file manager.
@@ -452,6 +466,30 @@ mod tests {
         write(&root, staged, b"{}", "2026-10-12");
         keep_removed(&root, Path::new("packs/p.importing"), "2026-10-12").unwrap();
         assert_eq!(kept(&root, "2026-10-12", staged), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn removals_list_prune_and_restore_like_days() {
+        let root = test_root("removal");
+        let map = "library/maps/m1/map.json";
+        let removal = "2026-10-10 18-00-00 before removal";
+        write(&root, map, b"morning", "2026-10-10");
+        write(&root, map, b"evening", "2026-10-10");
+        keep_removed(&root, Path::new("library/maps/m1"), removal).unwrap();
+        fs::remove_dir_all(root.join("library/maps/m1")).unwrap();
+        assert_eq!(kept(&root, "2026-10-10", map), Some(b"morning".to_vec()));
+        assert_eq!(folders(&root).unwrap(), ["2026-10-10", removal]);
+        assert_eq!(listing(&root).unwrap().folders.len(), 2);
+        let last = [RestoreFile {
+            folder: removal.into(),
+            path: map.into(),
+        }];
+        restore(&root, &last, "2026-10-11", "2026-10-11 09-00-00 before restore").unwrap();
+        assert_eq!(fs::read(root.join(map)).unwrap(), b"evening");
+        prune(&root, day("2026-12-01"), 30, u64::MAX).unwrap();
+        assert!(folders(&root).unwrap().is_empty());
+        assert!(folder_date(&removal_folder()).is_some());
         fs::remove_dir_all(root).unwrap();
     }
 

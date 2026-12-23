@@ -2,15 +2,14 @@ import { isTauri } from '@tauri-apps/api/core';
 import { useEffect, useMemo, useRef, useState, type ComponentType, type MouseEvent, type ReactNode } from 'react';
 import { create } from 'zustand';
 import { itemSubtitle } from '@/core/items';
-import { nowIso } from '@/core/model';
 import { spellSubtitle } from '@/core/spells';
-import { MY_CONTENT } from '@/data/packs';
 import type { LibraryDocs, LibraryEntry } from '@/data/repository';
 import { useAppStore } from '@/state/appStore';
-import { packName, useLibraryStore } from '@/state/libraryStore';
-import { Button, confirmDialog, EmptyState, openContextMenu, type IconName, type MenuItem } from '../kit';
+import { useLibraryStore } from '@/state/libraryStore';
+import { Button, EmptyState, openContextMenu, type IconName } from '../kit';
 import { openAuroraImport, openDndApiImport } from './compendiumUi';
 import { FilterRow, FilterSelect, type FilterChip } from './FilterRow';
+import { libraryActions, RemoveButton } from './libraryActions';
 import { OriginBadge } from './OriginBadge';
 import { ItemEditorDialog, SpellEditorDialog, type ReferenceEditorProps } from './ReferenceEditorDialog';
 import { formatLevel, itemFacts, itemKind, SPELL_LEVELS, spellFacts, type ReferenceKind } from './referenceForm';
@@ -78,61 +77,6 @@ export function SpellActions() {
   return <ReferenceActions kind="spell" />;
 }
 
-/** Duplicate, delete or revert, and the row menu of library items and spells; `select` shows a new duplicate. */
-function useReferenceActions<K extends ReferenceKind>(kind: K, select: (id: string) => void) {
-  const repository = useAppStore((s) => s.repository);
-  const reportError = useAppStore((s) => s.reportError);
-  const refresh = useLibraryStore((s) => s.refresh);
-
-  const duplicate = async (doc: LibraryDocs[K]) => {
-    const at = nowIso();
-    const name = `${doc.name} copy`;
-    const id = await repository.newLibraryId(kind, name);
-    const stored = await repository.save(kind, { ...doc, id, name, createdAt: at, updatedAt: at });
-    await refresh(kind);
-    select(stored.id);
-    useAppStore.getState().notify(`Created "${stored.name}"`);
-  };
-
-  /** Deletes a My content entry or reverts the user's copy of a pack entry, after asking. */
-  const remove = async ({ ref, doc, overrides }: LibraryEntry<K>) => {
-    const original = overrides[0] && packName(useLibraryStore.getState().packs, overrides[0]);
-    const ok = await confirmDialog(
-      original
-        ? {
-            title: 'Revert to pack version',
-            message: `Your copy of "${doc.name}" is deleted and the version from "${original}" comes back.`,
-            confirmLabel: 'Revert',
-            danger: true,
-          }
-        : {
-            title: `Delete ${kind}`,
-            message: `"${doc.name}" is removed from your compendium.`,
-            confirmLabel: `Delete ${kind}`,
-            danger: true,
-          },
-    );
-    if (ok) {
-      await repository.remove(kind, ref.id);
-      await refresh(kind);
-    }
-  };
-
-  const menuItems = (entry: LibraryEntry<K>): MenuItem[] => [
-    { label: 'Edit', icon: 'edit', run: () => openEditor(kind, entry.ref.id) },
-    { label: 'Duplicate', icon: 'copy', run: () => duplicate(entry.doc).catch(reportError) },
-    {
-      label: entry.overrides.length > 0 ? 'Revert to pack version' : 'Delete',
-      icon: entry.overrides.length > 0 ? 'undo' : 'trash',
-      danger: true,
-      disabled: entry.pack !== MY_CONTENT,
-      run: () => remove(entry).catch(reportError),
-    },
-  ];
-
-  return { duplicate, remove, menuItems };
-}
-
 /** Chip for a select filter that is set; `clear` resets it to "any". */
 function selectChip(value: string, label: string, clear: () => void): FilterChip[] {
   return value === '' ? [] : [{ label, clear }];
@@ -162,9 +106,8 @@ interface SplitProps<K extends ReferenceKind> {
 /** List left (filters, rows), preview right (actions, name, subtitle, facts, description). */
 function ReferenceSplit<K extends ReferenceKind>(props: SplitProps<K>) {
   const { kind, icon, listed, entries, search, chips, filters, reset, describe, facts, Editor, initialId } = props;
-  const reportError = useAppStore((s) => s.reportError);
   const [selectedId, setSelectedId] = useState<string | null>(initialId ?? null);
-  const actions = useReferenceActions(kind, setSelectedId);
+  const actions = libraryActions(kind, (entry) => openEditor(kind, entry.ref.id), setSelectedId);
   const editing = useReferenceUi((s) => (s.editing?.kind === kind ? s.editing : null));
   const list = useRef<HTMLDivElement>(null);
   // On mount, and when a save, rename or duplicate moved the selected row.
@@ -202,7 +145,7 @@ function ReferenceSplit<K extends ReferenceKind>(props: SplitProps<K>) {
               aria-selected={entry.ref.id === selectedId}
               className={entry.ref.id === selectedId ? 'list-item selected' : 'list-item'}
               onClick={() => setSelectedId(entry.ref.id)}
-              onDoubleClick={() => openEditor(kind, entry.ref.id)}
+              onDoubleClick={() => actions.edit(entry)}
               onKeyDown={activateOnKey(() => setSelectedId(entry.ref.id))}
               onContextMenu={(e) => showMenu(e, entry)}
             >
@@ -248,20 +191,9 @@ function ReferenceSplit<K extends ReferenceKind>(props: SplitProps<K>) {
             <div className="row">
               <OriginBadge entry={selected} />
               <div className="spacer" />
-              <Button icon="edit" label="Edit" onClick={() => openEditor(kind, selected.ref.id)} />
-              <Button
-                icon="copy"
-                label="Duplicate"
-                onClick={() => actions.duplicate(selected.doc).catch(reportError)}
-              />
-              {selected.pack === MY_CONTENT && (
-                <Button
-                  icon={selected.overrides.length > 0 ? 'undo' : 'trash'}
-                  label={selected.overrides.length > 0 ? 'Revert' : 'Delete'}
-                  variant="danger"
-                  onClick={() => actions.remove(selected).catch(reportError)}
-                />
-              )}
+              <Button icon="edit" label="Edit" onClick={() => actions.edit(selected)} />
+              <Button icon="copy" label="Duplicate" onClick={() => actions.duplicate(selected)} />
+              <RemoveButton kind={kind} entry={selected} />
             </div>
             <ReferenceView
               name={selected.doc.name}

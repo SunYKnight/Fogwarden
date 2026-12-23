@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { currentSession, newJournalEntry, sortJournal, type JournalEntry } from '@/core/campaign/journal';
+import { mergeText } from '@/core/campaign/mergeText';
 import { countOf } from '@/core/plural';
 import { JOURNAL } from '@/data/campaignFiles';
 import { useAppStore } from '@/state/appStore';
@@ -11,19 +12,25 @@ import { EncounterLinks, NotesEditor, Problems, useCampaignDocs, type CampaignTa
 /** Session journal: one Markdown entry per session; Play appends its notable events to the current one. */
 export function JournalTab({ campaignId, encounters }: CampaignTabProps) {
   const reportError = useAppStore((s) => s.reportError);
-  const { files, docs, problems, put, update, remove: removeDoc } = useCampaignDocs(campaignId, JOURNAL);
+  const { files, docs, problems, add, update, remove: removeDoc } = useCampaignDocs(campaignId, JOURNAL);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const sorted = sortJournal(docs ?? []);
   const selected = sorted.find((e) => e.id === selectedId) ?? sorted[0] ?? null;
   const current = currentSession(sorted, new Date());
+  // Fixed once shown: the recorder may start a newer session at any time,
+  // which must not swap the notes someone is typing in.
+  if (selected && selected.id !== selectedId) {
+    setSelectedId(selected.id);
+  }
 
   const create = async () => {
     setCreating(true);
     try {
-      const entry = newJournalEntry(sorted, new Date());
-      const saved = await files.save(JOURNAL, { ...entry, id: await files.newId(JOURNAL, entry.id) });
-      put(saved);
+      const saved = await add(async () => {
+        const entry = newJournalEntry((await files.list(JOURNAL)).docs, new Date());
+        return files.save(JOURNAL, { ...entry, id: await files.newId(JOURNAL, entry.id) });
+      });
       setSelectedId(saved.id);
       useAppStore.getState().notify(`Created "${saved.title}"`, 'success');
     } finally {
@@ -115,7 +122,7 @@ export function JournalTab({ campaignId, encounters }: CampaignTabProps) {
             label="Session notes"
             placeholder="What happened, what the players plan next. Markdown: # heading, - list, **bold**."
             value={selected.body}
-            onCommit={(body) => update(selected.id, { body })}
+            onCommit={(body, base) => update(selected.id, (d) => ({ body: mergeText(base, body, d.body) }))}
           />
         </div>
       ) : (

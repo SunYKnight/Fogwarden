@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { SPEEDS, type DeathSaves } from '@/core/model';
-import { PLAYER_NOTE_MAX, type PlayerEncounter, type PlayerSheet, type SyncPayload } from '@/sync/protocol';
+import { PLAYER_NOTE_MAX, type PlayerEncounter, type PlayerSheet } from '@/sync/protocol';
 import { HpBar } from '../encounter/HpBar';
 import { conditionRule, Icon, Tabs, Term } from '../kit';
 import {
@@ -17,6 +17,7 @@ import { SelfEffects } from './actions/SelfEffects';
 import { conditionLabel } from './conditionLabel';
 import { RollModes, type DiceProps } from './PlayerDice';
 import { PLAYER_SHEET_LINKS } from './PlayerReference';
+import type { PlayerSend } from './playerSend';
 import { sheetDetails, usePlayerStore } from './playerStore';
 import { waitingEdit } from './waitingEdits';
 
@@ -80,7 +81,7 @@ function CombatTab(props: {
   sheet: PlayerSheet;
   edit: SheetEditor;
   selfEffects: SheetFlags['selfEffects'];
-  send: (payload: SyncPayload) => void;
+  send: PlayerSend;
 }) {
   const { sheet, edit, selfEffects, send } = props;
   const { hp, hitDice } = sheet;
@@ -154,6 +155,7 @@ function CombatTab(props: {
       {sheet.deathSaves && (
         <div className="sheet-saves">
           <Term k="deathSaves">Death saves</Term>
+          {sheet.deathSaves.stable && <strong>Stable</strong>}
           {edit ? (
             <DeathSaveFields saves={sheet.deathSaves} edit={edit} />
           ) : (
@@ -212,10 +214,15 @@ function CombatTab(props: {
   );
 }
 
-/** The character's notes on its own link: the DM's stored text, written back by the notes tab. */
-function usePlayerNotes(on: boolean, send: (payload: SyncPayload) => void): SheetNotes | null {
-  const text = usePlayerStore((s) => s.notes);
+/**
+ * The character's notes on its own link: the text written here until the DM holds it, else the DM's. The notes
+ * tab counts them as saved only once the DM confirmed them.
+ */
+function usePlayerNotes(on: boolean, send: PlayerSend): SheetNotes | null {
+  const text = usePlayerStore((s) => (s.notes === null ? null : (s.ownNote ?? s.notes)));
+  const unsent = usePlayerStore((s) => s.ownNote !== null && !s.online);
   const receive = usePlayerStore((s) => s.receive);
+  const writeNote = usePlayerStore((s) => s.writeNote);
   const onCommit = (notes: string) => {
     let saved: Promise<unknown>;
     if (notes.length > PLAYER_NOTE_MAX) {
@@ -223,12 +230,11 @@ function usePlayerNotes(on: boolean, send: (payload: SyncPayload) => void): Shee
       receive({ type: 'notice', text: message });
       saved = Promise.reject(new Error(message));
     } else {
-      send({ type: 'note', text: notes });
-      saved = Promise.resolve();
+      saved = writeNote(send, notes);
     }
     return saved;
   };
-  return on && text !== null ? { text, onCommit } : null;
+  return on && text !== null ? { text, unsent, onCommit } : null;
 }
 
 /**
@@ -237,12 +243,7 @@ function usePlayerNotes(on: boolean, send: (payload: SyncPayload) => void): Shee
  * for saves and skills (rolled with `dice`), and the notes while the campaign keeps player notes. Values become
  * editable while the campaign lets players change them.
  */
-export function PlayerSheetTab(props: {
-  sheet: PlayerSheet;
-  flags: SheetFlags;
-  send: (payload: SyncPayload) => void;
-  dice: DiceProps;
-}) {
+export function PlayerSheetTab(props: { sheet: PlayerSheet; flags: SheetFlags; send: PlayerSend; dice: DiceProps }) {
   const { sheet, flags, send, dice } = props;
   const [tab, setTab] = useState(COMBAT_TAB.id);
   const received = usePlayerStore((s) => s.details);
@@ -257,8 +258,8 @@ export function PlayerSheetTab(props: {
   const edit: SheetEditor = flags.sheetEdits
     ? {
         send: (change, confirmed) => {
-          if (approve) waitForEdit(change, confirmed);
-          send({ type: 'sheetEdit', combatantId: sheet.id, edit: change });
+          const sent = send({ type: 'sheetEdit', combatantId: sheet.id, edit: change });
+          if (approve && sent) waitForEdit(change, confirmed);
         },
         waiting: (confirmed) => (approve ? waitingEdit(waitingEdits, confirmed) : null),
       }

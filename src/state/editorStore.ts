@@ -1,4 +1,4 @@
-import { applyPatches, enablePatches, produceWithPatches, type Draft } from 'immer';
+import { applyPatches, enablePatches, produceWithPatches, type Draft, type Patch } from 'immer';
 import { create } from 'zustand';
 import type { BattleMap, MapPoint } from '@/core/model';
 import { HeightField } from '@/core/terrain/heightfield';
@@ -58,7 +58,7 @@ interface EditorState {
   edit(label: string, recipe: (draft: Draft<BattleMap>) => void): void;
   /** Replaces the height field (e.g. after a resize) as one undoable step. */
   replaceTerrain(label: string, next: HeightField, recipe?: (draft: Draft<BattleMap>) => void): void;
-  /** Start of a sculpt stroke: remembers the heights for undo. */
+  /** Start of a sculpt stroke: remembers the heights for undo; undo and redo do nothing until it ends. */
   beginTerrainStroke(): void;
   /** Call after mutating `terrain.data` in place during a stroke. */
   terrainChanged(): void;
@@ -130,6 +130,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   open: (map) => {
     get().history.clear();
+    strokeStart = null;
     set((s) => ({
       map,
       terrain: HeightField.fromMap(map),
@@ -149,6 +150,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   close: () => {
     get().history.clear();
+    strokeStart = null;
     set({
       map: null,
       terrain: null,
@@ -230,8 +232,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     strokeStart = null;
   },
 
-  undo: () => applyHistoryEntry(get().history.takeUndo(), 'undo'),
-  redo: () => applyHistoryEntry(get().history.takeRedo(), 'redo'),
+  // The stroke under way holds heights only this grid fits, and its step
+  // would be recorded on top of whatever an undo brought back.
+  undo: () => {
+    if (!strokeStart) applyHistoryEntry(get().history.takeUndo(), 'undo');
+  },
+  redo: () => {
+    if (!strokeStart) applyHistoryEntry(get().history.takeRedo(), 'redo');
+  },
 
   setTool: (id, step) =>
     set((s) => (step ? { activeTool: id, hover: null, ...stepChange(s, step) } : { activeTool: id, hover: null })),
@@ -264,16 +272,28 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   markSaved: (revision) => set((s) => ({ savedRevision: Math.max(s.savedRevision, revision) })),
 }));
 
+/**
+ * The live heights after `patches` led to `map`. Only patches that set the stored heights bring heights along;
+ * without them the stored ones may be stale, so the live samples stay and take the grid's spacing.
+ */
+function patchedTerrain(map: BattleMap, patches: Patch[], live: HeightField): HeightField {
+  const setsHeights = patches.some(({ path }) => path[0] === 'terrain' && path[1] === 'heights');
+  const { cols, rows, spacingFt } = HeightField.dimensions(map.grid, map.terrain.samplesPerSquare);
+  const fits = cols === live.cols && rows === live.rows && spacingFt === live.spacingFt;
+  return setsHeights ? HeightField.fromMap(map) : fits ? live : new HeightField(cols, rows, spacingFt, live.data);
+}
+
 function applyHistoryEntry(entry: HistoryEntry | undefined, direction: 'undo' | 'redo'): void {
   const { history, map, terrain } = useEditorStore.getState();
   if (entry && map && terrain) {
     if (entry.kind === 'patches') {
-      const nextMap = applyPatches(map, direction === 'undo' ? entry.inverse : entry.patches);
-      const terrainSwapped = nextMap.terrain.heights !== map.terrain.heights;
+      const patches = direction === 'undo' ? entry.inverse : entry.patches;
+      const nextMap = applyPatches(map, patches);
+      const nextTerrain = patchedTerrain(nextMap, patches, terrain);
       useEditorStore.setState((s) => ({
         map: nextMap,
-        terrain: terrainSwapped ? HeightField.fromMap(nextMap) : terrain,
-        terrainVersion: s.terrainVersion + (terrainSwapped ? 1 : 0),
+        terrain: nextTerrain,
+        terrainVersion: s.terrainVersion + (nextTerrain === terrain ? 0 : 1),
       }));
     } else {
       terrain.data.set(direction === 'undo' ? entry.before : entry.after);

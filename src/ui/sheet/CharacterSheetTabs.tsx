@@ -44,6 +44,8 @@ export interface SheetTabProps {
 /** The character's notes: its player writes them (`onCommit`), the DM reads them (null). */
 export interface SheetNotes {
   text: string;
+  /** The player's last change still waits on its page for a connection. */
+  unsent?: boolean;
   onCommit: ((text: string) => Promise<unknown>) | null;
 }
 
@@ -402,6 +404,11 @@ function NotesTab({ notes }: { notes: SheetNotes }) {
   return notes.onCommit ? (
     <div className="sheet-section">
       <p className="muted small">Only you and the DM can read your notes; the DM keeps them with the campaign.</p>
+      {notes.unsent && (
+        <p className="error-text" role="status">
+          Not saved yet: no connection to the DM. Keep this page open; your notes are sent once it is back.
+        </p>
+      )}
       <NotesEditor
         value={notes.text}
         label="Notes"

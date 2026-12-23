@@ -4,6 +4,7 @@ import { request as httpRequest } from 'node:http';
 import { connect as connectTcp, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { isDeepStrictEqual } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
@@ -314,6 +315,70 @@ describe('relay sockets', () => {
     }
   });
 
+  it('counts the message rate per link, not per socket', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await putLinks({ [TOKEN_A]: 'A', [TOKEN_B]: 'B' });
+      const dm = connect(`${base}/ws`, [RELAY_DM_PROTOCOL, DM_KEY]);
+      await dm.opened;
+      const sockets = [player(TOKEN_A), player(TOKEN_A), player(TOKEN_A)];
+      const other = player(TOKEN_B);
+      await Promise.all([...sockets, other].map((s) => s.opened));
+      for (const { socket } of sockets) {
+        for (let i = 0; i < 6; i++) {
+          socket.send(HELLO);
+        }
+        // Answered after the messages before it.
+        const { promise, resolve } = Promise.withResolvers<void>();
+        socket.once('pong', () => resolve());
+        socket.ping();
+        await promise;
+      }
+      other.socket.send(HELLO);
+      await dm.message((m) => m.startsWith('B\n'));
+      expect(dm.messages.filter((m) => m.startsWith('A\n'))).toHaveLength(10);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses a ninth socket of one link until another closes', async () => {
+    await putLinks({ [TOKEN_A]: 'A', [TOKEN_B]: 'B' });
+    const dm = connect(`${base}/ws`, [RELAY_DM_PROTOCOL, DM_KEY]);
+    await dm.opened;
+    const open = Array.from({ length: 8 }, () => player(TOKEN_A));
+    await Promise.all(open.map((s) => s.opened));
+    await expect(player(TOKEN_A).opened).rejects.toThrow('HTTP 429');
+    await player(TOKEN_B).opened;
+    open[0]!.socket.close();
+    await dm.message(statusIs({ players: 8, views: { A: 7, B: 1 } }));
+    await player(TOKEN_A).opened;
+  });
+
+  it('drops a player who stops answering pings and keeps one who answers', async () => {
+    await relay.close();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await start();
+      await putLinks({ [TOKEN_A]: 'A', [TOKEN_B]: 'B' });
+      const awake = player(TOKEN_B);
+      const silent = new WebSocket(`${base.replace('http', 'ws')}/ws?token=${TOKEN_A}`, { autoPong: false });
+      const gone = new Promise((resolve) => silent.on('close', resolve));
+      const pinged = () => new Promise((resolve) => awake.socket.once('ping', resolve));
+      await Promise.all([awake.opened, new Promise((resolve) => silent.on('open', resolve))]);
+      const first = pinged();
+      vi.advanceTimersByTime(30_000);
+      await first;
+      // The answer to this request comes after the pong sent before it.
+      await session();
+      vi.advanceTimersByTime(30_000);
+      await gone;
+      expect(await session()).toMatchObject({ players: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('rejects a wrong DM key and a wrong player token', async () => {
     await expect(connect(`${base}/ws`, [RELAY_DM_PROTOCOL, 'b'.repeat(64)]).opened).rejects.toThrow('HTTP 401');
     await expect(player('wrong').opened).rejects.toThrow('HTTP 401');
@@ -450,6 +515,30 @@ describe('relay uploads', () => {
     oversized.destroy();
   });
 
+  it('refuses a request without the DM key before its body arrives', async () => {
+    const refused = (method: string, path: string) => {
+      const { promise, resolve, reject } = Promise.withResolvers<number>();
+      const headers = { authorization: 'Bearer wrong', 'content-length': 1000 };
+      const request = httpRequest(`${base}${path}`, { method, headers }, (response) => {
+        resolve(response.statusCode ?? 0);
+        request.destroy();
+      });
+      request.on('error', reject);
+      request.flushHeaders();
+      return promise;
+    };
+    expect(await refused('PUT', target)).toBe(401);
+    expect(await refused('PUT', '/api/bundle/assets/x.js')).toBe(401);
+    expect(await refused('PUT', '/api/links')).toBe(401);
+    expect(await refused('POST', '/api/missing')).toBe(401);
+    expect(await refused('PUT', `/api/player-upload/x.png?token=wrong`)).toBe(401);
+  });
+
+  it('gives an upload of the largest size time over a 1 Mbit/s uplink', () => {
+    const seconds = (RELAY_MAX_UPLOAD_BYTES * 8) / 1_000_000;
+    expect(relay.server.requestTimeout).toBeGreaterThan(seconds * 1000);
+  });
+
   it('takes pictures from shipped and imported packs but never their documents', async () => {
     expect((await put('/api/asset/content/packs/srd/creatures/srd-goblin.png', PNG)).status).toBe(204);
     expect((await put('/api/asset/data/packs/mm/maps/m1/assets/map.png', PNG)).status).toBe(204);
@@ -509,6 +598,45 @@ describe('relay player access', () => {
     const script = await fetch(`${base}/assets/player-abc.js`);
     expect(script.headers.get('content-type')).toContain('text/javascript');
     expect(await script.text()).toBe('console.log(1)');
+  });
+
+  it('compresses text files of the bundle for clients that take gzip, never pictures or link data', async () => {
+    const get = (path: string, encoding: string, extra: Record<string, string> = {}) => {
+      const { promise, resolve, reject } = Promise.withResolvers<{ headers: Record<string, unknown>; body: Buffer }>();
+      const headers = { 'accept-encoding': encoding, ...extra };
+      httpRequest(`${base}${path}`, { headers }, (response) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('end', () => resolve({ headers: response.headers, body: Buffer.concat(chunks) }));
+      })
+        .on('error', reject)
+        .end();
+      return promise;
+    };
+    const chunk = Buffer.from("console.log('chunk');".repeat(100));
+    const path = '/assets/player-abc.js';
+    await put(`/api/bundle${path}`, chunk);
+    await put('/api/bundle/assets/logo.png', PNG);
+    await put('/api/bundle/player.html', Buffer.from('<html></html>'));
+    await putLinks({ [TOKEN_A]: 'A' });
+
+    const packed = await get(path, 'br, gzip');
+    expect(packed.headers).toMatchObject({ 'content-encoding': 'gzip', vary: 'accept-encoding' });
+    expect(packed.body.length).toBeLessThan(chunk.length / 4);
+    expect(gunzipSync(packed.body)).toEqual(chunk);
+    const plain = await get(path, 'gzip;q=0, br');
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(plain.body).toEqual(chunk);
+    expect(plain.headers.etag).not.toBe(packed.headers.etag);
+    expect((await get(path, 'gzip', { range: 'bytes=0-6' })).body.toString()).toBe('console');
+    expect((await get(`/?t=${TOKEN_A}`, 'gzip')).headers['content-encoding']).toBe('gzip');
+    expect((await get('/assets/logo.png', 'gzip')).headers['content-encoding']).toBeUndefined();
+    const api = await get('/api/session', 'gzip', { authorization: `Bearer ${DM_KEY}` });
+    expect(api.headers['content-encoding']).toBeUndefined();
+
+    // The same path with new content is compressed again.
+    await put(`/api/bundle${path}`, Buffer.from('changed'));
+    expect(gunzipSync((await get(path, 'gzip')).body).toString()).toBe('changed');
   });
 
   it('answers the health check without credentials to any origin', async () => {

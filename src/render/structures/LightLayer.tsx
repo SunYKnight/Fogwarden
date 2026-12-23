@@ -1,5 +1,5 @@
 import { Line } from '@react-three/drei';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { DoubleSide } from 'three';
 import { defaultGraphicsSettings, type MapLight } from '@/core/model';
 import type { HeightField } from '@/core/terrain/heightfield';
@@ -10,13 +10,12 @@ import { useMapRender, type HitTag } from '../mapRenderContext';
 import { useLightStates } from '../useLightStates';
 import { circlePoints, drapedPath } from './drape';
 import { noRaycast, useCarriedLights, useCombatantPositions, useLayerVisible } from './hooks';
+import { lightSlots, type WorldPoint } from './lightSlots';
 
 const LIGHT_INTENSITY = 3;
 // Carried torches and lanterns sit at hand height above the token's feet.
 const CARRIED_HEIGHT_FT = 4;
 const RING_LIFT_FT = 0.3;
-
-type WorldPoint = [number, number, number];
 
 interface LightGizmoProps {
   light: MapLight;
@@ -98,6 +97,14 @@ function LightHandle({ light, position, lit, hovered }: LightHandleProps) {
   );
 }
 
+/** Most lights placed at once since the map opened: shrinking again would only compile more shaders. */
+function useSlotCount(mapId: string, placed: number): number {
+  const [peak, setPeak] = useState({ mapId, count: placed });
+  const count = peak.mapId === mapId ? Math.max(peak.count, placed) : placed;
+  if (peak.mapId !== mapId || peak.count !== count) setPeak({ mapId, count });
+  return count;
+}
+
 /**
  * Map lights as shadow-casting point lights: full strength within the bright radius, fading out at
  * bright + dim. Lights attached to a combatant follow its token in play views; fixed lights follow the
@@ -123,28 +130,25 @@ export function LightLayer() {
     return present ? [{ light, position }] : [];
   });
   const lit = placed.filter((p) => states[p.light.id] ?? p.light.enabled);
+  const slots = lightSlots(lit, useSlotCount(map.id, placed.length), shadowedLights);
   return visible ? (
     <group>
-      {lit.map(({ light, position }, i) => {
-        const range = Math.max(1, light.brightFt + light.dimFt);
-        return (
-          <pointLight
-            // Three never resizes a point light's cube shadow map; a new
-            // light gets one at the new size.
-            key={`${light.id}@${shadowMapSizePx}`}
-            position={position}
-            color={light.color}
-            intensity={LIGHT_INTENSITY}
-            distance={range}
-            decay={0}
-            castShadow={i < shadowedLights}
-            shadow-mapSize={[shadowMapSizePx, shadowMapSizePx]}
-            shadow-bias={-0.002}
-            shadow-camera-near={0.5}
-            shadow-camera-far={range}
-          />
-        );
-      })}
+      {slots.map(({ lit: burning, castShadow }, i) => (
+        <pointLight
+          // Three never resizes a point light's cube shadow map; a new
+          // light gets one at the new size.
+          key={`${i}@${shadowMapSizePx}`}
+          position={burning?.position ?? [0, 0, 0]}
+          color={burning?.light.color ?? '#000000'}
+          intensity={burning ? LIGHT_INTENSITY : 0}
+          distance={burning ? Math.max(1, burning.light.brightFt + burning.light.dimFt) : 1}
+          decay={0}
+          castShadow={castShadow}
+          shadow-autoUpdate={burning !== null}
+          shadow-mapSize={[shadowMapSizePx, shadowMapSizePx]}
+          shadow-bias={-0.002}
+        />
+      ))}
       {mode === 'editor' &&
         placed.map(({ light, position }) => (
           <LightGizmo

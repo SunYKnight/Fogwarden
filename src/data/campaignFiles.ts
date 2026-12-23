@@ -77,6 +77,10 @@ export class CampaignFiles {
     return { docs, problems };
   }
 
+  exists<T extends CampaignDoc>(kind: CampaignDocKind<T>, id: string): Promise<boolean> {
+    return this.storage.exists('data', this.docPath(kind, id));
+  }
+
   async load<T extends CampaignDoc>(kind: CampaignDocKind<T>, id: string): Promise<T> {
     const path = this.docPath(kind, id);
     const text = await this.storage.readText('data', path);

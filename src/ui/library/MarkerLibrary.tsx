@@ -11,11 +11,12 @@ import {
 import { MY_CONTENT } from '@/data/packs';
 import type { LibraryEntry } from '@/data/repository';
 import { useAppStore } from '@/state/appStore';
-import { packName, useLibraryStore } from '@/state/libraryStore';
+import { useLibraryStore } from '@/state/libraryStore';
 import { CheckboxField, ColorField, NumberField, SelectField, TextField } from '../components/fields';
-import { Button, confirmDialog, EmptyState, openContextMenu, Section } from '../kit';
+import { Button, EmptyState, openContextMenu, Section } from '../kit';
 import { EffectBadges } from '../encounter/AreaBadges';
 import { AreaEffectFields } from '../encounter/AreaEffectFields';
+import { RemoveButton, removeMenuItem } from './libraryActions';
 import { activateOnKey } from './listRow';
 import { OriginBadge } from './OriginBadge';
 import { serialQueue } from './serialQueue';
@@ -281,10 +282,8 @@ function TemplateEditor({ template }: { template: MarkerTemplate }) {
 }
 
 export function MarkerLibrary() {
-  const repository = useAppStore((s) => s.repository);
   const reportError = useAppStore((s) => s.reportError);
   const listing = useLibraryStore((s) => s.listings.marker);
-  const refresh = useLibraryStore((s) => s.refresh);
   const selectedId = useMarkerUi((s) => s.selectedId);
   const creating = useMarkerUi((s) => s.creating);
   const [text, setText] = useState('');
@@ -292,36 +291,10 @@ export function MarkerLibrary() {
   const needle = text.toLowerCase();
   const entries = listing.listed.filter((e) => e.doc.name.toLowerCase().includes(needle));
 
-  const remove = async ({ ref, doc, overrides }: Entry) => {
-    const original = overrides[0] && packName(useLibraryStore.getState().packs, overrides[0]);
-    const ok = await confirmDialog(
-      original
-        ? {
-            title: 'Revert to pack version',
-            message: `Your copy of "${doc.name}" is deleted and the version from "${original}" comes back.`,
-            confirmLabel: 'Revert',
-            danger: true,
-          }
-        : { title: 'Delete template', message: `"${doc.name}" is deleted.`, confirmLabel: 'Delete', danger: true },
-    );
-    if (ok) {
-      await repository.remove('marker', ref.id);
-      await refresh('marker');
-    }
-  };
-
   const showMenu = (e: MouseEvent, entry: Entry) => {
     e.preventDefault();
     useMarkerUi.setState({ selectedId: entry.ref.id });
-    openContextMenu(e.clientX, e.clientY, [
-      {
-        label: entry.overrides.length > 0 ? 'Revert to pack version' : 'Delete',
-        icon: entry.overrides.length > 0 ? 'undo' : 'trash',
-        danger: true,
-        disabled: entry.pack !== MY_CONTENT,
-        run: () => remove(entry).catch(reportError),
-      },
-    ]);
+    openContextMenu(e.clientX, e.clientY, [removeMenuItem('marker', entry)]);
   };
 
   return (
@@ -377,14 +350,7 @@ export function MarkerLibrary() {
             <div className="row">
               <strong>{selected.doc.name}</strong>
               <div className="spacer" />
-              {selected.pack === MY_CONTENT && (
-                <Button
-                  icon={selected.overrides.length > 0 ? 'undo' : 'trash'}
-                  label={selected.overrides.length > 0 ? 'Revert' : 'Delete'}
-                  variant="danger"
-                  onClick={() => remove(selected).catch(reportError)}
-                />
-              )}
+              <RemoveButton kind="marker" entry={selected} />
             </div>
             {selected.pack !== MY_CONTENT && (
               <p className="hint-bar">From a pack: changes create your copy, which you can revert later.</p>

@@ -14,6 +14,7 @@ import {
 } from '../model';
 import { abilityModifier, formatCr, formatModifier } from '../rules/abilities';
 import { averageDice, DiceError } from '../rules/dice';
+import { sameValue } from '../sameValue';
 import { parseAttack, parseStatBlock, StatBlockError } from './statblock';
 
 /**
@@ -266,20 +267,6 @@ function safeStatBlock(creature: Creature): string {
   return parses(text)
     ? text
     : joinParts(real.map((lines, i) => (parses(joinParts(standIn.with(i, lines))) ? lines : standIn[i]!)));
-}
-
-function sameValue(a: unknown, b: unknown): boolean {
-  let same = a === b;
-  if (!same && typeof a === 'object' && typeof b === 'object' && a !== null && b !== null) {
-    const left = a as Record<string, unknown>;
-    const right = b as Record<string, unknown>;
-    const keys = Object.keys(left);
-    same =
-      Array.isArray(a) === Array.isArray(b) &&
-      keys.length === Object.keys(right).length &&
-      keys.every((k) => Object.hasOwn(right, k) && sameValue(left[k], right[k]));
-  }
-  return same;
 }
 
 /** Indented block lines (blank lines allowed) back to text: common indent and blank edges removed. */

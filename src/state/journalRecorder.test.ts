@@ -7,6 +7,7 @@ import { useAppStore } from './appStore';
 import { addLog, applyDamage, createPc } from './encounterActions';
 import { useEncounterStore } from './encounterStore';
 import { startJournalRecorder } from './journalRecorder';
+import { flushPendingWrites } from './pendingWrites';
 
 describe('journal recorder', () => {
   let files: CampaignFiles;
@@ -49,6 +50,12 @@ describe('journal recorder', () => {
       'Sea ghost: Loot: a silver key',
     ]);
     expect(useAppStore.getState().notices.map((n) => n.message)).toContain('Journal: started "Session 1"');
+  });
+
+  it('has its lines in the file once the app may close', async () => {
+    useEncounterStore.getState().update((d) => void (d.round = 1));
+    await flushPendingWrites();
+    expect((await files.list(JOURNAL)).docs[0]?.body).toContain('Combat started');
   });
 
   it('appends to today\u2019s session instead of starting another', async () => {

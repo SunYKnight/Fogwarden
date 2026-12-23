@@ -1,5 +1,5 @@
-import { useFrame } from '@react-three/fiber';
-import { useMemo, useRef } from 'react';
+import { invalidate, useFrame } from '@react-three/fiber';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import type { Mesh } from 'three';
 import type { MapPoint, MapTexture, Room } from '@/core/model';
 import { pointInPolygon } from '@/core/geometry/walls';
@@ -70,6 +70,9 @@ function RoomView(props: RoomViewProps) {
     const cameraInside = camera.position.y < roofTopFt && pointInPolygon(cameraXz, room.polygon);
     roofRef.current?.layers.set(peel && (occupied || cameraInside) ? HIDDEN_LAYER : 0);
   });
+
+  // The frame callback alone reads these, which r3f does not notice.
+  useLayoutEffect(() => invalidate(), [peel, occupied, roofTopFt, room.polygon]);
 
   const floorHit: HitTag = { kind: 'room', id: room.id };
   const roofHit: HitTag = { kind: 'roof', id: room.id };

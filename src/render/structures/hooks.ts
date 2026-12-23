@@ -4,6 +4,7 @@ import { useEditorStore, type LayerId } from '@/state/editorStore';
 import { useEncounterStore } from '@/state/encounterStore';
 import { usePlayerStore } from '@/ui/player/playerStore';
 import { useMapRender } from '../mapRenderContext';
+import { FogMaterials } from '../materials/playerFog';
 
 /**
  * Memoized three.js resource that is disposed when its inputs change or the component unmounts.
@@ -16,6 +17,13 @@ export function useDisposable<T extends { dispose(): void } | null>(create: () =
   const value = useMemo(create, deps);
   useEffect(() => () => value?.dispose(), [value]);
   return value;
+}
+
+/** Fogged material copies of a player view; null in the editor and DM views, which show every object. */
+export function useFogMaterials(): FogMaterials | null {
+  const { mode, uniforms } = useMapRender();
+  const player = mode === 'player';
+  return useDisposable(() => (player ? new FogMaterials(uniforms) : null), [player, uniforms]);
 }
 
 /** Editor layer toggles hide content in the editor only; play views always show every layer. */

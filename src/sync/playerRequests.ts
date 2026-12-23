@@ -11,9 +11,10 @@ import {
 } from '@/core/model';
 import { rollDice } from '@/core/rules/dice';
 import { difficultSquares, moveCostFt, moveCostLabel } from '@/core/rules/movement';
+import { moveObstacle } from '@/core/rules/obstacles';
 import type { HeightField } from '@/core/terrain/heightfield';
 import { FOG_UNKNOWN, fogCellAt, type FogCells } from '@/core/vision/fog';
-import { snapTokenPoint } from '@/render/tokens/tokenPlacement';
+import { dragTokenPoint } from '@/render/tokens/tokenPlacement';
 import { useAppStore } from '@/state/appStore';
 import { addLog, describeRoll, missingInitiative } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
@@ -55,8 +56,8 @@ export type MoveCheck = { combatant: Combatant; to: MapPoint; feet: number; diff
 
 /**
  * A player's request to move their token, checked like a DM drag: only with the encounter's permission, only the
- * view's own placed and visible character, snapped to whole squares with its height above the ground kept, and
- * the movement spent by the grid rule and the terrain.
+ * view's own placed and visible character, snapped to whole squares with its height above the ground kept, not
+ * through what blocks movement, and the movement spent by the grid rule and the terrain.
  */
 export function checkPlayerMove(
   rules: MoveRules,
@@ -77,11 +78,14 @@ export function checkPlayerMove(
   const refused = refusals.find(([fails]) => fails)?.[1];
   let check: MoveCheck = { refused: refused ?? 'the move is not possible' };
   if (refused === undefined && combatant && from && map && terrain) {
-    const snapped = snapTokenPoint(request.to, combatant.size, map.grid, terrain);
-    const aboveGround = from.elevationFt - terrain.sample(from.x, from.y);
-    const to = { ...snapped, elevationFt: snapped.elevationFt + aboveGround };
-    const cost = moveCostFt(from, to, map.grid, diagonalRule, difficultSquares(map, encounter.markers));
-    check = { combatant, to, feet: cost.feet, ...(cost.difficult && { difficult: true as const }) };
+    const { size } = combatant;
+    const to = dragTokenPoint(from, request.to, size, map, terrain);
+    const obstacle = moveObstacle(map, terrain, encounter.openingStates, from, to, size);
+    const cost = moveCostFt(from, to, size, map.grid, diagonalRule, difficultSquares(map, encounter.markers));
+    check =
+      obstacle === null
+        ? { combatant, to, feet: cost.feet, ...(cost.difficult && { difficult: true as const }) }
+        : { refused: `${obstacle} is in the way; go around it step by step or ask the DM` };
   }
   return check;
 }
@@ -93,15 +97,14 @@ function rollText(name: string, request: Extract<PlayerRequest, { type: 'roll' }
   return { text: `${name} rolls ${label}${roll.expression}${mode}: ${describeRoll(roll)}`, total: roll.total };
 }
 
-function applyMove(view: string, request: Extract<PlayerRequest, { type: 'move' }>): void {
+function applyMove(view: string, request: Extract<PlayerRequest, { type: 'move' }>, reply: Reply): void {
   const { encounter, map, terrain, update } = useEncounterStore.getState();
-  const { settings, notify } = useAppStore.getState();
-  const diagonalRule = settings?.diagonalRule ?? '5-5-5';
+  const diagonalRule = useAppStore.getState().settings?.diagonalRule ?? '5-5-5';
   const check: MoveCheck = encounter
     ? checkPlayerMove({ encounter, map, terrain, diagonalRule }, view, request)
     : { refused: 'no encounter is open' };
   if ('refused' in check) {
-    notify(`A player's move was refused: ${check.refused}`, 'info');
+    refuse('move', check.refused, reply);
   } else if (check.feet > 0) {
     const { combatant, to } = check;
     const spent = moveCostLabel({ feet: check.feet, difficult: check.difficult === true });
@@ -194,7 +197,7 @@ export function handlePlayerRequest(view: string, request: PlayerRequest, reply:
       break;
     }
     case 'move':
-      applyMove(view, request);
+      applyMove(view, request, reply);
       break;
     case 'chat':
       applyChat(view, name, request, reply);

@@ -5,6 +5,7 @@ import { countOf } from '@/core/plural';
 import type { LoadProblem } from '@/data/repository';
 import { useAppStore, type CampaignTab } from '@/state/appStore';
 import { useLibraryStore } from '@/state/libraryStore';
+import { trackWrites } from '@/state/pendingWrites';
 import { campaignSaved } from '@/sync/views';
 import { exportCampaignToZip, pickCampaignZip } from '../campaign/campaignArchiveUi';
 import { CalendarTab } from '../campaign/CalendarTab';
@@ -21,6 +22,8 @@ import { encounterStatus, statusLabel } from './encounterStatus';
 import { serialQueue } from './serialQueue';
 
 const CAMPAIGNS = { page: 'campaigns', campaignId: null } as const;
+
+const track = trackWrites();
 
 /** The Campaigns list shows the name dialog while `open`, so any page can ask for a new campaign. */
 const useNewCampaignStore = create<{ open: boolean }>(() => ({ open: false }));
@@ -60,7 +63,7 @@ interface CampaignSummary {
   lastPlayed: string | null;
 }
 
-/** Asks, then deletes the campaign folder and forgets its open encounter; true when deleted. */
+/** Asks, then forgets the campaign's open encounter and deletes the campaign folder; true when deleted. */
 async function deleteCampaign(target: Campaign): Promise<boolean> {
   const ok = await confirmDialog({
     title: 'Delete campaign',
@@ -70,8 +73,8 @@ async function deleteCampaign(target: Campaign): Promise<boolean> {
   });
   if (ok) {
     const { repository, forgetEncounter, notify } = useAppStore.getState();
-    await repository.storage.remove(`campaigns/${target.id}`);
     await forgetEncounter({ campaignId: target.id });
+    await repository.storage.remove(`campaigns/${target.id}`);
     notify(`Deleted "${target.name}"`);
   }
   return ok;
@@ -211,8 +214,8 @@ function EncounterRow({ encounter, onChanged }: { encounter: Encounter; onChange
       danger: true,
     });
     if (ok) {
-      await repository.removeEncounter(encounter.campaignId, encounter.id);
       await useAppStore.getState().forgetEncounter(locator);
+      await repository.removeEncounter(encounter.campaignId, encounter.id);
       onChanged();
     }
   };
@@ -295,13 +298,15 @@ export function CampaignDetail({ campaignId, initialTab }: { campaignId: string;
   }, [loadEncounters]);
 
   const updateCampaign = (change: (current: Campaign) => Campaign) =>
-    queue(async () => {
-      if (latest.current === null) throw new Error('This campaign no longer exists.');
-      const saved = await repository.saveCampaign(change(latest.current));
-      latest.current = saved;
-      setCampaign(saved);
-      campaignSaved(saved);
-    });
+    track(
+      queue(async () => {
+        if (latest.current === null) throw new Error('This campaign no longer exists.');
+        const saved = await repository.saveCampaign(change(latest.current));
+        latest.current = saved;
+        setCampaign(saved);
+        campaignSaved(saved);
+      }),
+    );
 
   const remove = async (target: Campaign) => {
     if (await deleteCampaign(target)) navigate(CAMPAIGNS);

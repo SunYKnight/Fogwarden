@@ -156,7 +156,9 @@ export const useLanStore = create<LanState>((set, get) => {
           const before = previous.settings;
           const after = state.settings;
           const changed = after?.dmRemote !== before?.dmRemote;
-          if (changed || after?.playerLinks.secret !== before?.playerLinks.secret) pushLinks();
+          // Null only until a data folder is loaded: dropping the DM link
+          // meanwhile would lock a connected remote DM out for good.
+          if (after && (changed || after.playerLinks.secret !== before?.playerLinks.secret)) pushLinks();
         }),
       ];
       set({ info, transport, dmToken });

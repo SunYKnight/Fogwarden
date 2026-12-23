@@ -10,12 +10,21 @@ export interface StorageRoots {
   contentRoot: string;
 }
 
+/** This computer's secrets as one text, kept where neither the data root nor a remote DM reaches it. */
+export interface SecretStore {
+  /** `text` is null before the first write; `place` says where it is, for error messages. */
+  read(): Promise<{ place: string; text: string | null }>;
+  write(text: string): Promise<void>;
+}
+
 /**
  * File access for the two storage areas. Paths are relative, '/'-separated and must not leave the area root.
  * `content` is read-only shipped content; `data` is the user's data root.
  */
 export interface Storage {
   readonly kind: 'tauri' | 'browser' | 'lan' | 'remote-dm';
+  /** Null on devices that must not hold the DM's secrets: players and the remote DM. */
+  readonly secrets: SecretStore | null;
   roots(): Promise<StorageRoots>;
   setDataRoot(absolutePath: string): Promise<StorageRoots>;
   readText(area: StorageArea, path: string): Promise<string>;

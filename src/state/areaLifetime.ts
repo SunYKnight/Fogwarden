@@ -44,8 +44,11 @@ export function areaExpiry(encounter: Encounter, rounds: number): AreaExpiry | u
   return anchor ? { round: Math.max(1, encounter.round) + rounds, turnOf: anchor.id, at: 'start' } : undefined;
 }
 
+/** Where the fight stands: what a duration counts from. */
+type TurnOrder = Pick<Encounter, 'combatants' | 'round' | 'turnIndex'>;
+
 /** Rounds until `expires`, a begun round counting as whole; 0 once it is due. */
-export function roundsLeft(encounter: Encounter, expires: AreaExpiry): number {
+export function roundsLeft(encounter: TurnOrder, expires: AreaExpiry): number {
   const index = encounter.combatants.findIndex((c) => c.id === expires.turnOf);
   // Its turn is still to come this round: that part of a round is left too.
   const later = encounter.round > 0 && index > encounter.turnIndex ? 1 : 0;
@@ -53,26 +56,26 @@ export function roundsLeft(encounter: Encounter, expires: AreaExpiry): number {
 }
 
 /** The combatant an area comes from, while it is in the encounter. */
-export function areaSource(encounter: Encounter, marker: AreaMarker): Combatant | undefined {
+export function areaSource(encounter: Pick<Encounter, 'combatants'>, marker: AreaMarker): Combatant | undefined {
   return marker.sourceCombatantId === undefined
     ? undefined
     : encounter.combatants.find((c) => c.id === marker.sourceCombatantId);
 }
 
 /** Name of an area's source: the combatant, else the words the DM gave; empty for none. */
-export function areaSourceName(encounter: Encounter, marker: AreaMarker): string {
+export function areaSourceName(encounter: Pick<Encounter, 'combatants'>, marker: AreaMarker): string {
   return areaSource(encounter, marker)?.name ?? marker.sourceText ?? '';
 }
 
 /** `concentration · 8 rounds left`, `8 rounds left`, `concentration` or `until removed`. */
-export function describeAreaLife(encounter: Encounter, marker: AreaMarker): string {
+export function describeAreaLife(encounter: TurnOrder, marker: AreaMarker): string {
   const rounds = marker.expires ? `${countOf(roundsLeft(encounter, marker.expires), 'round')} left` : '';
   const parts = [marker.concentration ? 'concentration' : '', rounds].filter((p) => p !== '');
   return parts.length > 0 ? parts.join(' · ') : 'until removed';
 }
 
 /** Areas `combatantId` is the source of. */
-export function areasOf(encounter: Encounter, combatantId: string): AreaMarker[] {
+export function areasOf(encounter: Pick<Encounter, 'markers'>, combatantId: string): AreaMarker[] {
   return encounter.markers.filter((m) => m.sourceCombatantId === combatantId);
 }
 

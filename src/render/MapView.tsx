@@ -1,10 +1,11 @@
-import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber';
+import { Canvas, invalidate, type RootState, type ThreeEvent } from '@react-three/fiber';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Object3D } from 'three';
 import { daylight, skyTint } from '@/core/atmosphere/timeOfDay';
 import { defaultGraphicsSettings, type BattleMap, type LightLevel } from '@/core/model';
 import type { HeightField } from '@/core/terrain/heightfield';
 import { useAppStore } from '@/state/appStore';
+import { AnimationFrames } from './animation';
 import { CameraRig, type CameraMode, type CameraState } from './CameraRig';
 import type { FogMode } from './materials/projectedMaterial';
 import {
@@ -15,6 +16,7 @@ import {
   type MapRenderState,
   type RenderMode,
 } from './mapRenderContext';
+import { ShadowWatch } from './shadowWatch';
 import { TerrainLayer } from './terrain/TerrainLayer';
 import { useProjectionUniforms } from './useProjectionUniforms';
 
@@ -37,32 +39,21 @@ function useSettledVersion(version: number): number {
   return settled;
 }
 
-// Display frames arrive a little early or late; without slack 30 fps on a
-// 60 Hz screen would often skip to every third frame.
-const FRAME_SLACK_MS = 4;
-
 /**
- * Requests a frame of the demand frameloop at most `fps` times a second, so time-driven animations (pings,
- * weather, videos, camera damping) keep running. React updates still render at once: r3f requests a frame
- * for every changed prop and the orbit controls for every camera move.
+ * Draws the shadow maps again only when something they show changed; each shadowed light costs six passes over
+ * the scene.
  */
-function FrameRateCap({ fps }: { fps: number }) {
-  const invalidate = useThree((s) => s.invalidate);
-  useEffect(() => {
-    const intervalMs = 1000 / fps;
-    let last = -Infinity;
-    let handle = 0;
-    const tick = (time: number) => {
-      if (time - last >= intervalMs - FRAME_SLACK_MS) {
-        last = time;
-        invalidate();
-      }
-      handle = requestAnimationFrame(tick);
-    };
-    handle = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(handle);
-  }, [fps, invalidate]);
-  return null;
+function drawShadowsOnChange({ gl, scene }: RootState): void {
+  const watch = new ShadowWatch();
+  gl.shadowMap.autoUpdate = false;
+  // Runs once the world matrices are current, right before the shadow pass.
+  scene.onBeforeRender = () => {
+    if (watch.update(scene)) gl.shadowMap.needsUpdate = true;
+  };
+  gl.domElement.addEventListener('webglcontextrestored', () => {
+    watch.reset();
+    invalidate();
+  });
 }
 
 /** Hit tag of the object or its nearest tagged ancestor. */
@@ -146,11 +137,12 @@ export function MapView(props: MapViewProps) {
       shadows="percentage"
       dpr={Math.min(window.devicePixelRatio, 2) * graphics.resolutionScale}
       gl={{ antialias: graphics.antialias }}
-      frameloop={graphics.maxFps === null ? 'always' : 'demand'}
+      frameloop="demand"
+      onCreated={drawShadowsOnChange}
       onContextMenu={(e) => e.preventDefault()}
       style={{ background: '#111318' }}
     >
-      {graphics.maxFps !== null && <FrameRateCap fps={graphics.maxFps} />}
+      <AnimationFrames fps={graphics.maxFps} />
       <MapRenderContext.Provider value={state}>
         <CameraRig
           mode={camera}

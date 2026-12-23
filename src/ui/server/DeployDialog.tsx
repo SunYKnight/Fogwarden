@@ -61,7 +61,15 @@ async function trustHostKey(remote: RemoteSettings, hostId: string, fingerprint:
 }
 
 /** Uploads and runs the install script over SSH, streaming its output, and fills in the remote settings. */
-export function DeployDialog({ remote, onClose }: { remote: RemoteSettings; onClose: () => void }) {
+export function DeployDialog({
+  remote,
+  newDmKey,
+  onClose,
+}: {
+  remote: RemoteSettings;
+  newDmKey: boolean;
+  onClose: () => void;
+}) {
   const reportError = useAppStore((s) => s.reportError);
   const [host, setHost] = useState(remote.ssh.host || remote.setup.domain);
   const [port, setPort] = useState(remote.ssh.port);
@@ -105,7 +113,8 @@ export function DeployDialog({ remote, onClose }: { remote: RemoteSettings; onCl
       const auth: DeployAuth = usePassword
         ? { kind: 'password', password: secret }
         : { kind: 'key', path: keyPath ?? '', passphrase: secret === '' ? null : secret };
-      const request: DeployRequest = { host: target, port, user: login, auth, fingerprint, setup: remote.setup };
+      const setup: ServerSetup = { ...remote.setup, newDmKey };
+      const request: DeployRequest = { host: target, port, user: login, auth, fingerprint, setup };
       const result = await invoke<{ dmKey: string }>('deploy_run', { request, events });
       await saveRemote((r) => ({ ...r, url: `https://${remote.setup.domain}`, dmKey: result.dmKey }));
       setDmKey(result.dmKey);

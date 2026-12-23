@@ -2,6 +2,7 @@ import type { CharacterSession, Encounter } from '@/core/model';
 import { useAppStore } from '@/state/appStore';
 import { hitDiceAfterLongRest, longRest, sessionOf } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
+import { registerPendingWrite } from '@/state/pendingWrites';
 import { findCreature } from '@/ui/encounter/creatureLookup';
 import { readPlayerSheet, updatePlayerSheet } from './playerData';
 
@@ -23,17 +24,25 @@ export function changedSessions(before: Encounter, after: Encounter): { view: st
   });
 }
 
-/** Writes the session states still due now; resolves once they are in the files. */
+/** Writes the session states still due now; resolves once they are in the files. What fails stays due. */
 export async function flushPartySessions(): Promise<void> {
   cancelTimer();
-  const batch = [...due.values()];
+  const batch = [...due];
   due.clear();
   await Promise.all(
-    batch.map(({ campaignId, view, session }) =>
-      updatePlayerSheet(campaignId, view, (overlay) => ({ ...overlay, session })),
-    ),
+    batch.map(async ([key, write]) => {
+      const { campaignId, view, session } = write;
+      try {
+        await updatePlayerSheet(campaignId, view, (overlay) => ({ ...overlay, session }));
+      } catch (error) {
+        if (!due.has(key)) due.set(key, write);
+        throw error;
+      }
+    }),
   );
 }
+
+registerPendingWrite({ pending: () => due.size > 0, flush: flushPartySessions, reset: () => due.clear() });
 
 /**
  * Keeps each party member's session state in its campaign's player sheet file: every change of hit points,

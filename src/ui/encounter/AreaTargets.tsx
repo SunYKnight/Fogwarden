@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ABILITIES, DAMAGE_TYPES, type AreaMarker, type Encounter } from '@/core/model';
+import { ABILITIES, DAMAGE_TYPES, type AreaMarker, type Combatant } from '@/core/model';
 import { countOf } from '@/core/plural';
 import { formatModifier } from '@/core/rules/abilities';
 import { combatantsInArea, damageResponse, saveBonus, type DamageResponse } from '@/core/rules/areaEffects';
@@ -24,7 +24,7 @@ const RESPONSE_LABEL: Record<DamageResponse, string> = {
  * Creatures inside a placed area, whatever anyone sees: save rolls with their own bonuses, then one damage
  * roll applied with half on a save and their resistances, as one undo step.
  */
-export function AreaTargets({ marker, encounter }: { marker: AreaMarker; encounter: Encounter }) {
+export function AreaTargets({ marker, combatants }: { marker: AreaMarker; combatants: Combatant[] }) {
   const map = useEncounterStore((s) => s.map);
   const update = useEncounterStore((s) => s.update);
   const entries = useLibraryStore((s) => s.listings.creature.entries);
@@ -37,7 +37,7 @@ export function AreaTargets({ marker, encounter }: { marker: AreaMarker; encount
   const [half, setHalf] = useState(marker.save?.halfOnSuccess ?? true);
   const [saved, setSaved] = useState<Record<string, boolean>>({});
   const [left, setLeft] = useState<Record<string, true>>({});
-  const inside = map ? combatantsInArea(marker, map.grid, encounter.combatants) : [];
+  const inside = map ? combatantsInArea(marker, map.grid, combatants) : [];
   const rows = inside.map((c) => {
     const creature = entries.find((e) => e.ref.id === c.creature?.id)?.doc ?? null;
     return { c, bonus: saveBonus(creature, ability), response: damageResponse(creature, damageType) };

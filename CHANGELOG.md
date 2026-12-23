@@ -72,6 +72,59 @@
   Fogwarden. Multiclass hit points use each class's own hit die and rolls, `level:<class>` stats count that class's
   levels, and darkvision from element files that define it is no longer counted twice.
 
+### Fixed
+
+Players and online play:
+
+- Any request with a broken address could stop the internet relay. **Run the server setup again** to update it.
+- Long player notes no longer disconnect the player, and notes, chat, rolls and moves no longer vanish silently while
+  the connection is down.
+- Players no longer see furniture, windows, bars, roofs or light from rooms they have not explored.
+- Player pages no longer receive area save DCs and damage or the names in your map.
+- Player link and relay keys left the data folder. If you ever used the DM link for a laptop, player links change
+  once: hand out the new ones and run the server setup again with **New DM key**. On another computer sharing the
+  data folder, enter the DM key once.
+- One broken picture no longer keeps the others from online players, and replaced pictures reach them.
+- Phones that vanish from the LAN are noticed within a minute; a link can be open in at most 8 pages at once.
+- Player pages load faster and show current chat and waiting changes after a reconnect; pages from before an app
+  update ask for a reload.
+- Accepting a player's change no longer loses it when it can't be applied yet, and Accept all counts only what was
+  applied.
+- A second DM screen can no longer change the wrong creature, refuses changes while disconnected, and stays in step
+  with handouts and music.
+
+Your data:
+
+- Changing an area in Play no longer undoes edits made in the map editor.
+- Importing a model, sound or picture with a name already used on the map no longer replaces the first one.
+- Switching or copying the data folder saves everything first and opens the new folder's own last encounter.
+- Closing the window and installing an update wait for all unsaved work, including notes you are typing.
+- Deleting or re-importing something keeps its last content in the version history, even if edited the same day;
+  restoring a character also brings back its Aurora build.
+- Journal lines added by Play are no longer lost while you edit notes, and appear in the open tab.
+- Playing an encounter while its map is missing no longer deletes its explored fog.
+- One broken `sounds.json` no longer silences the other packs or empties your own sounds.
+- Creature pictures you changed are no longer replaced by old ones at start, and a deleted open encounter no longer
+  leaves a folder behind.
+- A crash while saving a map can no longer distort its terrain.
+- The app opens only files and folders you picked; choose your Dungeon Alchemist model folder once more.
+
+Combat and maps:
+
+- Stable characters start again at zero death saves; critical hits at 0 HP count as two failures, and massive damage
+  kills outright.
+- Incapacitating conditions end concentration and its areas; timed effects keep their remaining rounds after End
+  combat; removing the creature whose turn it is starts the next turn in full.
+- A typed damage amount no longer carries over to another creature.
+- "Occludes sight" and "Blocks movement" work: props hide what is behind them, and players can't drag their token
+  through walls, closed doors or blocking props. Trees and other plants on your maps stay see-through.
+- Tokens stand on raised floors and walkable props; difficult terrain counts for every square of a Large or bigger
+  creature.
+- Undoing a grid size change restores the terrain exactly.
+- Shadows stay correct when a light's radius changes, and a map where nothing moves no longer keeps the graphics card
+  busy.
+- Dialogs and popovers work with the keyboard; random tables show the name of their pack.
+
 ## 0.2.0
 
 ### Added

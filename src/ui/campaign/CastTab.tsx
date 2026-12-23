@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { mergeText } from '@/core/campaign/mergeText';
 import { appearsIn, type CastEntry, type CastKind } from '@/core/campaign/people';
 import { splitList } from '@/core/frontMatter';
 import { nowIso } from '@/core/model';
@@ -29,7 +30,7 @@ const FILTERS: Record<Filter, string> = { all: 'All', person: 'People', place: '
 /** NPCs and locations with picture, tags, notes and the encounters they appear in. */
 export function CastTab({ campaignId, encounters }: CampaignTabProps) {
   const reportError = useAppStore((s) => s.reportError);
-  const { files, docs, problems, put, edit, update, remove: removeDoc } = useCampaignDocs(campaignId, CAST);
+  const { files, docs, problems, add, edit, update, remove: removeDoc } = useCampaignDocs(campaignId, CAST);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const [text, setText] = useState('');
@@ -44,8 +45,7 @@ export function CastTab({ campaignId, encounters }: CampaignTabProps) {
 
   const create = async (kind: CastKind, name: string) => {
     const at = nowIso();
-    const entry: CastEntry = {
-      id: await files.newId(CAST, name),
+    const entry: Omit<CastEntry, 'id'> = {
       name,
       kind,
       picture: null,
@@ -55,8 +55,7 @@ export function CastTab({ campaignId, encounters }: CampaignTabProps) {
       updatedAt: at,
       notes: '',
     };
-    const saved = await files.save(CAST, entry);
-    put(saved);
+    const saved = await add(async () => files.save(CAST, { ...entry, id: await files.newId(CAST, name) }));
     setSelectedId(saved.id);
     useAppStore.getState().notify(`Created "${saved.name}"`, 'success');
   };
@@ -197,7 +196,7 @@ export function CastTab({ campaignId, encounters }: CampaignTabProps) {
             label={`Notes on ${selected.name}`}
             placeholder="Looks, wants, secrets, what the party knows."
             value={selected.notes}
-            onCommit={(notes) => update(selected.id, { notes })}
+            onCommit={(notes, base) => update(selected.id, (d) => ({ notes: mergeText(base, notes, d.notes) }))}
           />
         </div>
       ) : (

@@ -44,6 +44,56 @@ describe('editor history', () => {
     expect(useEditorStore.getState().map!.grid.squaresX).toBe(2);
   });
 
+  it('restores the terrain size of a flat map when a new square size is undone', () => {
+    const size = () => [useEditorStore.getState().terrain!.widthFt, useEditorStore.getState().map!.grid.feetPerSquare];
+    const grid = { ...useEditorStore.getState().map!.grid, feetPerSquare: 10 };
+    useEditorStore
+      .getState()
+      .replaceTerrain('Feet per square', HeightField.empty(grid, 4), (d) => void (d.grid.feetPerSquare = 10));
+    expect(size()).toEqual([20, 10]);
+    useEditorStore.getState().undo();
+    expect(size()).toEqual([10, 5]);
+    useEditorStore.getState().redo();
+    expect(size()).toEqual([20, 10]);
+  });
+
+  it('keeps the live heights when the undone step only changed the square size', () => {
+    const resize = (feetPerSquare: number) => {
+      const { terrain, map, replaceTerrain } = useEditorStore.getState();
+      const next = new HeightField(terrain!.cols, terrain!.rows, feetPerSquare / 4, terrain!.data.slice());
+      expect(map!.grid.feetPerSquare).not.toBe(feetPerSquare);
+      replaceTerrain('Feet per square', next, (d) => void (d.grid.feetPerSquare = feetPerSquare));
+    };
+    resize(10);
+    stroke(5, 4);
+    resize(20);
+    for (let i = 0; i < 3; i++) useEditorStore.getState().undo();
+    expect(useEditorStore.getState().terrain!.widthFt).toBe(10);
+    expect(useEditorStore.getState().terrain!.data[5]).toBe(0);
+  });
+
+  it('keeps sculpted heights when an edit that touches no terrain is undone', () => {
+    stroke(5, 4);
+    useEditorStore.getState().edit('Rename', (d) => void (d.name = 'renamed'));
+    useEditorStore.getState().undo();
+    expect(useEditorStore.getState().terrain!.data[5]).toBe(4);
+  });
+
+  it('ignores undo and redo while a brush stroke is drawn', () => {
+    const grid = { ...useEditorStore.getState().map!.grid, squaresX: 3 };
+    useEditorStore.getState().replaceTerrain('Resize', HeightField.empty(grid, 4), (d) => void (d.grid.squaresX = 3));
+    const editor = useEditorStore.getState();
+    editor.beginTerrainStroke();
+    editor.undo();
+    editor.terrain!.data[5] = 7;
+    editor.endTerrainStroke('Raise');
+    expect(useEditorStore.getState().terrain!.cols).toBe(13);
+    useEditorStore.getState().undo();
+    expect(useEditorStore.getState().terrain!.data[5]).toBe(0);
+    useEditorStore.getState().undo();
+    expect(useEditorStore.getState().terrain!.cols).toBe(9);
+  });
+
   it('clears the redo branch after a new edit', () => {
     useEditorStore.getState().edit('Rename', (d) => void (d.name = 'a'));
     useEditorStore.getState().undo();

@@ -9,7 +9,8 @@ import { useAppStore } from '@/state/appStore';
 import { useLibraryStore } from '@/state/libraryStore';
 import { Button, Dialog } from '../kit';
 import { defaultFolder, PICKED_FOLDER } from './AuroraImportDialog';
-import { Builder, type BuilderTarget } from './builder/Builder';
+import { Builder } from './builder/Builder';
+import type { BuilderTarget } from './builder/useBuild';
 
 /** The element files stay loaded for the session: reading them takes a moment and they rarely change. */
 let loaded: AuroraElements | null = null;

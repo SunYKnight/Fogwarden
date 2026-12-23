@@ -30,7 +30,7 @@ export function PlayerDragOverlay() {
         health={null}
         ghost
         interactive={false}
-        caption={moveCostLabel(moveCostFt(drag.from, drag.to, map.grid, rule, difficult))}
+        caption={moveCostLabel(moveCostFt(drag.from, drag.to, combatant.size, map.grid, rule, difficult))}
       />
       <Line
         points={[

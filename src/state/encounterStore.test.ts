@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createEncounter, type Encounter } from '@/core/model';
 import { addLog, applyDamage, createPc } from './encounterActions';
-import { useEncounterStore } from './encounterStore';
+import { setAsideEncounter, useEncounterStore } from './encounterStore';
 
 function openFight(): void {
   const encounter: Encounter = createEncounter('Fight', 'campaign', null);
@@ -79,5 +79,15 @@ describe('encounter undo history', () => {
     openFight();
     expect(useEncounterStore.getState().canUndo).toBe(false);
     expect(useEncounterStore.getState().undo()).toBeNull();
+  });
+
+  it('comes back with its changes and undo steps after being set aside', () => {
+    damageThorin(7);
+    const putBack = setAsideEncounter();
+    expect(useEncounterStore.getState()).toMatchObject({ encounter: null, canUndo: false });
+    putBack();
+    expect(thorinHp()).toBe(23);
+    expect(useEncounterStore.getState().undo()).toBe('Damage Thorin');
+    expect(thorinHp()).toBe(30);
   });
 });

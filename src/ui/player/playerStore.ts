@@ -11,15 +11,26 @@ import type {
   PlayerFog,
   PlayerHandout,
   PlayerInterlude,
+  PlayerMap,
   PlayerScene,
   PlayerSheet,
   SyncPayload,
 } from '@/sync/protocol';
+import type { PlayerSend } from './playerSend';
 import { addSeenRoll, type SeenRoll } from './rollHistory';
-import { addWaitingEdit, settleWaitingEdit, type WaitingEdits } from './waitingEdits';
+import { addWaitingEdit, settleWaitingEdit, waitingEditsOf, type WaitingEdits } from './waitingEdits';
 
 // Tells this view's roll answers apart; chat rolls carry the line's id.
 let ownRolls = 0;
+
+// Editors waiting for the DM to hold the newest note.
+const noteWaiters: (() => void)[] = [];
+
+function releaseNoteWaiters(): void {
+  for (const release of noteWaiters.splice(0)) {
+    release();
+  }
+}
 
 /** A received message with the local clock time it arrived, so positions in it can advance. */
 interface Received<T> {
@@ -52,10 +63,28 @@ export function sheetDetails(received: ReceivedDetails | null, sheet: PlayerShee
     : null;
 }
 
+// What another character's player must not see after the view changes.
+const NO_CHARACTER = {
+  chat: [],
+  chatUnread: 0,
+  notes: null,
+  ownNote: null,
+  waitingEdits: {},
+  rollHistory: [],
+  rollShown: null,
+  initiativeRolled: null,
+} satisfies Partial<PlayerState>;
+
 interface PlayerState {
+  /** False while the page has no connection to the DM. */
+  online: boolean;
   map: BattleMap | null;
   mapRevision: number;
+  /** Heights of the maps received since, as sent; `terrain` is built from them. */
+  heights: { revision: number; data: string } | null;
   terrain: HeightField | null;
+  /** Revision of the heights in `terrain`: ground meshes are rebuilt only when it changes. */
+  terrainRevision: number;
   encounter: PlayerEncounter | null;
   /** The character's full sheet, kept across encounter messages that carry only its revision. */
   details: ReceivedDetails | null;
@@ -82,6 +111,8 @@ interface PlayerState {
   chatUnread: number;
   /** The character's notes as the DM stored them; null until the DM sends them. */
   notes: string | null;
+  /** The newest notes written here until the DM confirms them; null once it holds them. */
+  ownNote: string | null;
   /** Latest news from the DM app; `seq` tells repeats of the same text apart. */
   notice: { text: string; seq: number } | null;
   /** The character's sheet edits the DM has not answered for good ('approve' mode). */
@@ -95,14 +126,45 @@ interface PlayerState {
   /** Notes `edit`, sent while the sheet showed `confirmed` (the same value as an edit), as waiting for the DM. */
   waitForEdit(edit: PlayerChange, confirmed: PlayerChange): void;
   /** Asks the DM to roll the character's initiative; the answer marked `initiative` is its result. */
-  sendInitiative(send: (payload: SyncPayload) => void, combatantId: string): void;
+  sendInitiative(send: PlayerSend, combatantId: string): void;
+  /**
+   * Keeps `text` as the character's notes and sends it; resolves once the DM holds it. A note that did not
+   * arrive stays in `ownNote` for `resendNote`.
+   */
+  writeNote(send: PlayerSend, text: string): Promise<void>;
+  /** Sends the notes the DM has not confirmed again; for after a resend, which follows every connect. */
+  resendNote(send: PlayerSend): void;
+}
+
+/**
+ * The received map with its heights. Its height field stays the same object while the heights do, so a region
+ * or door change rebuilds no ground.
+ */
+function receivedMap(
+  state: Pick<PlayerState, 'heights' | 'terrain' | 'terrainRevision'>,
+  received: PlayerMap | null,
+): Pick<PlayerState, 'map' | 'terrain' | 'terrainRevision'> {
+  const { heights } = state;
+  if (received && !heights) {
+    throw new Error('The DM sent a map before its terrain');
+  }
+  const map = received && heights && { ...received, terrain: { ...received.terrain, heights: heights.data } };
+  const same = state.terrain !== null && heights?.revision === state.terrainRevision;
+  return {
+    map,
+    terrain: map && (same ? state.terrain : HeightField.fromMap(map)),
+    terrainRevision: heights?.revision ?? 0,
+  };
 }
 
 /** Everything the player view knows, built only from messages the DM sent. */
 export const usePlayerStore = create<PlayerState>((set, get) => ({
+  online: true,
   map: null,
   mapRevision: 0,
+  heights: null,
   terrain: null,
+  terrainRevision: 0,
   encounter: null,
   details: null,
   fog: null,
@@ -119,6 +181,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   chat: [],
   chatUnread: 0,
   notes: null,
+  ownNote: null,
   notice: null,
   waitingEdits: {},
   initiativeSent: false,
@@ -126,19 +189,34 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   markChatRead: () => set({ chatUnread: 0 }),
   waitForEdit: (edit, confirmed) => set({ waitingEdits: addWaitingEdit(get().waitingEdits, edit, confirmed) }),
   sendInitiative: (send, combatantId) => {
-    set({ initiativeSent: true });
-    send({ type: 'initiative', combatantId });
+    const initiativeSent = send({ type: 'initiative', combatantId });
+    set({ initiativeSent });
+  },
+  writeNote: (send, text) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    noteWaiters.push(resolve);
+    if (get().ownNote === null && get().notes === text) {
+      // The DM answers only a change.
+      releaseNoteWaiters();
+    } else {
+      set({ ownNote: text });
+      send({ type: 'note', text });
+    }
+    return promise;
+  },
+  resendNote: (send) => {
+    const { ownNote } = get();
+    if (ownNote !== null) send({ type: 'note', text: ownNote });
   },
   receive: (payload) => {
     switch (payload.type) {
+      case 'terrain':
+        set({ heights: { revision: payload.revision, data: payload.heights } });
+        break;
       case 'map':
         // Resends for other player windows repeat a revision built here.
         if (payload.revision !== get().mapRevision) {
-          set({
-            map: payload.map,
-            mapRevision: payload.revision,
-            terrain: payload.map ? HeightField.fromMap(payload.map) : null,
-          });
+          set({ ...receivedMap(get(), payload.map), mapRevision: payload.revision });
         }
         break;
       case 'encounter':
@@ -152,9 +230,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         break;
       case 'view': {
         const viewCombatantId = payload.combatantId ?? null;
-        // Edits of another character are not this sheet's.
-        const waitingEdits = viewCombatantId === get().viewCombatantId ? get().waitingEdits : {};
-        set({ viewName: payload.name, viewCombatantId, waitingEdits });
+        const changed = viewCombatantId !== get().viewCombatantId;
+        if (changed) releaseNoteWaiters();
+        // It opens every resend: an answer lost meanwhile will not come, so
+        // the player may ask for initiative again.
+        const own = changed ? NO_CHARACTER : {};
+        set({ viewName: payload.name, viewCombatantId, initiativeSent: false, ...own });
         break;
       }
       case 'audio':
@@ -213,8 +294,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         });
         break;
       }
+      case 'waitingEdits':
+        set({ waitingEdits: waitingEditsOf(payload.edits) });
+        break;
       case 'notes':
-        set({ notes: payload.text });
+        // Any other text is older than the note still on its way.
+        if (payload.text === get().ownNote) {
+          set({ notes: payload.text, ownNote: null });
+          releaseNoteWaiters();
+        } else {
+          set({ notes: payload.text });
+        }
         break;
       case 'notice': {
         const { waitingEdits } = get();
@@ -227,6 +317,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         break;
       }
       case 'hello':
+      case 'version':
       case 'roll':
       case 'point':
       case 'move':

@@ -11,7 +11,7 @@ import { SCENE_LAYERS } from '@/render/layers';
 import type { MapPointerEvent } from '@/render/mapRenderContext';
 import { MapView } from '@/render/MapView';
 import { useAppStore } from '@/state/appStore';
-import { flushMap } from '@/state/autosave';
+import { flushMap, loadMap, refreshPlayMap } from '@/state/autosave';
 import { LAYERS, useEditorStore, type LayerId } from '@/state/editorStore';
 import { useLibraryStore } from '@/state/libraryStore';
 import { CutawayToggle } from '../components/CutawayToggle';
@@ -396,8 +396,6 @@ function EditorLayout({ map, terrain }: { map: BattleMap; terrain: HeightField }
 
 // Mount counter: a late cleanup must not close a newer mount's map.
 let editorSession = 0;
-// The last mount's final save; a new mount opens its map only after it.
-let leaving: Promise<void> = Promise.resolve();
 
 /** Opens a library map; shipped maps are saved as a user copy with the same id on the first edit. */
 export function MapEditorPage({ mapRef }: { mapRef: DocRef }) {
@@ -410,8 +408,9 @@ export function MapEditorPage({ mapRef }: { mapRef: DocRef }) {
 
   useEffect(() => {
     const session = ++editorSession;
-    Promise.all([repository.load('map', { area, id }), leaving])
-      .then(([loaded]) => {
+    // Loaded after the last mount's final save and after Play's map changes.
+    loadMap({ area, id })
+      .then((loaded) => {
         if (session === editorSession) useEditorStore.getState().open(loaded);
       })
       .catch((error: unknown) => {
@@ -420,10 +419,10 @@ export function MapEditorPage({ mapRef }: { mapRef: DocRef }) {
       });
     return () => {
       // A failed save leaves the map open; the save on window close retries.
-      leaving = flushMap()
+      flushMap()
         .then(() => {
           if (session === editorSession) useEditorStore.getState().close();
-          return useLibraryStore.getState().refresh('map');
+          return Promise.all([refreshPlayMap(), useLibraryStore.getState().refresh('map')]);
         })
         .catch(reportError);
     };

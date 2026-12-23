@@ -10,6 +10,7 @@ import {
   type WebGLProgramParametersWithUniforms,
 } from 'three';
 import { FOG_VISIBLE } from '@/core/vision/fog';
+import { FOG_PARS } from './playerFog';
 import type { SideSurface } from './sideTextures';
 
 export type FogMode = 'off' | 'dm' | 'player';
@@ -96,9 +97,7 @@ uniform float uGridSize;
 uniform vec2 uGridCount;
 uniform vec3 uGridColor;
 uniform float uGridOpacity;
-uniform sampler2D uFog;
-uniform float uFogMode;
-uniform vec2 uMapSizeFt;
+uniform float uGround;
 uniform sampler2D uSideTex;
 uniform sampler2D uSideNormal;
 uniform float uUseSide;
@@ -112,6 +111,8 @@ uniform float uSideMetal;
 // Share of the side material on this fragment: set with the colour, read
 // again for roughness and relief.
 float projSideAmount = 0.0;
+// Ground the players have not seen: black whatever light falls on it.
+bool projUnexplored = false;
 
 vec3 projTriWeights(vec3 n) {
   vec3 w = pow(abs(n), vec3(4.0));
@@ -164,12 +165,14 @@ const FRAGMENT_BODY = /* glsl */ `
   float inGrid = step(0.0, g.x) * step(0.0, g.y) * step(g.x, uGridCount.x) * step(g.y, uGridCount.y);
   surface = mix(surface, uGridColor, line * uGridOpacity * uGridShow * inGrid * (1.0 - sideAmount));
 
+  projUnexplored = fogUnexplored(vProjWorld.xz);
+  // Black walls and roofs would still show their outline.
+  if (projUnexplored && uGround < 0.5) discard;
   if (uFogMode > 0.5) {
     float fog = texture2D(uFog, vProjWorld.xz / uMapSizeFt).r;
     float gray = dot(surface, vec3(0.299, 0.587, 0.114));
     vec3 explored = mix(vec3(gray), surface, 0.35) * 0.45;
-    vec3 unknown = uFogMode > 1.5 ? vec3(0.0) : surface * 0.35;
-    vec3 hidden = fog > 0.25 ? explored : unknown;
+    vec3 hidden = fog > 0.25 ? explored : surface * 0.35;
     surface = fog > 0.75 ? surface : hidden;
   }
   diffuseColor.rgb *= surface;
@@ -180,6 +183,13 @@ const FRAGMENT_BODY = /* glsl */ `
 const FRAGMENT_GLOSS = /* glsl */ `
 roughnessFactor = mix(roughnessFactor, uSideRough, projSideAmount);
 metalnessFactor = mix(metalnessFactor, uSideMetal, projSideAmount);
+`;
+
+// Precedes <opaque_fragment>: black albedo still reflects highlights, which
+// would show lights and walls of unknown rooms.
+const FRAGMENT_UNEXPLORED = /* glsl */ `
+if (projUnexplored) outgoingLight = vec3(0.0);
+#include <opaque_fragment>
 `;
 
 // Replaces <normal_fragment_maps>: relief of the side material. Sampled
@@ -234,6 +244,10 @@ export interface ProjectedMaterialOptions {
   uvFt?: [number, number];
   /** Shades wall sides under their top edge and at their foot; the mesh needs a `wallEdge` attribute. */
   wallEdge?: boolean;
+  /**
+   * The ground stays as black floor where players have not been; every other surface is cut away there.
+   */
+  ground?: boolean;
 }
 
 /** Lit material that shows the battlemap from above and a tileable texture on steep faces. */
@@ -243,6 +257,7 @@ export function createProjectedMaterial(
 ): MeshStandardMaterial {
   const { side, uvFt } = options;
   const local = {
+    uGround: { value: options.ground ? 1 : 0 },
     uSideTex: side?.map ?? { value: null },
     uSideNormal: side?.normalMap ?? { value: null },
     uUseSide: { value: side ? 1 : 0 },
@@ -269,10 +284,11 @@ export function createProjectedMaterial(
       .replace('#include <common>', `#include <common>\n${VERTEX_DECL}`)
       .replace('#include <project_vertex>', `#include <project_vertex>\n${VERTEX_BODY}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${FRAGMENT_DECL}`)
+      .replace('#include <common>', `#include <common>\n${FOG_PARS}\n${FRAGMENT_DECL}`)
       .replace('#include <map_fragment>', FRAGMENT_BODY)
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>\n${FRAGMENT_GLOSS}`)
-      .replace('#include <normal_fragment_maps>', FRAGMENT_RELIEF);
+      .replace('#include <normal_fragment_maps>', FRAGMENT_RELIEF)
+      .replace('#include <opaque_fragment>', FRAGMENT_UNEXPLORED);
   };
   material.customProgramCacheKey = () => 'projected-map-v2';
   return material;

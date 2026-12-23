@@ -1,9 +1,12 @@
 mod deploy;
 mod frontend;
+mod grants;
 mod history;
 mod lan;
+mod secrets;
 mod storage;
 
+use tauri::webview::PageLoadEvent;
 use tauri::Manager;
 
 pub fn run() {
@@ -14,7 +17,18 @@ pub fn run() {
         .manage(lan::LanState::default())
         .setup(|app| {
             storage::init(app.handle())?;
+            secrets::init(app.handle())?;
+            grants::init(app.handle())?;
             Ok(())
+        })
+        // A window reloaded while it changed the data folder never ends the
+        // pause it began.
+        .on_page_load(|webview, payload| {
+            if webview.label() == "dm" && matches!(payload.event(), PageLoadEvent::Started) {
+                if let Some(state) = webview.try_state::<storage::StorageState>() {
+                    state.pause_remote(false);
+                }
+            }
         })
         // A player window left alone on a second screen has no way back to the
         // DM's controls, so closing the DM window ends the app.
@@ -43,6 +57,10 @@ pub fn run() {
             storage::storage_is_file,
             storage::storage_read_file_bytes,
             storage::storage_write_file_bytes,
+            storage::storage_pause_remote,
+            grants::storage_remember_folder,
+            secrets::secrets_read,
+            secrets::secrets_write,
             history::history_list,
             history::history_prune,
             history::history_clean,

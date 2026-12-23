@@ -144,7 +144,8 @@ export function GraphicsSection({ settings, save }: { settings: Settings; save: 
           onChange={(v) => update({ maxFps: MAX_FPS[v] })}
         />
         <p className="muted small">
-          30 fps halves the work of the graphics card on most screens, 15 fps quarters it (moves look less smooth).
+          Applies to weather, video battlemaps, drifting fog and pings; a map without them draws only when something
+          changes.
         </p>
       </Section>
     </Section>

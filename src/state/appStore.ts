@@ -8,6 +8,8 @@ import { migrateToPacks } from '@/data/packMigration';
 import { Repository } from '@/data/repository';
 import type { StorageRoots } from '@/data/storage';
 import { pruneHistory, TauriStorage } from '@/data/tauriStorage';
+import { useEncounterStore } from './encounterStore';
+import { flushPendingWrites, trackWrites } from './pendingWrites';
 
 export type CompendiumTab = 'creatures' | 'players' | 'items' | 'spells' | 'markers' | 'tables';
 
@@ -41,7 +43,10 @@ export interface Notice {
 interface AppState {
   repository: Repository;
   roots: StorageRoots | null;
+  /** Null while a data folder loads: at the start and during a switch to another one. No page shows then. */
   settings: Settings | null;
+  /** What the app waits for while `settings` is null. */
+  loading: string;
   route: Route;
   notices: Notice[];
   /** Asked before leaving the page, e.g. to keep unsaved edits; resolves true to leave. */
@@ -50,7 +55,10 @@ interface AppState {
   setLeaveGuard(guard: (() => Promise<boolean>) | null): void;
   /** Makes the encounter the one on the Play screen and shows it. */
   openEncounter(locator: EncounterLocator): Promise<void>;
-  /** Clears the Play screen when its encounter was deleted (by campaign or by encounter id). */
+  /**
+   * Takes the encounter (or any of the campaign) off the Play screen before its files are removed or replaced;
+   * resolves once every pending change is written, so nothing lands in the folder afterwards.
+   */
   forgetEncounter(match: { campaignId: string; encounterId?: string }): Promise<void>;
   reportError(error: unknown): void;
   notify(message: string, kind?: NoticeKind): void;
@@ -64,11 +72,37 @@ let nextNoticeId = 1;
 const NOTICE_MS = 4000;
 // Settings writes run one after another so the file ends with the last edit.
 let settingsWrites: Promise<unknown> = Promise.resolve();
+const trackSettings = trackWrites();
+
+const CLOSE_TIMEOUT_MS = 10_000;
+
+/** Resolves once the store holds no encounter matching `matches`; who loads encounters closes it. */
+async function encounterClosed(matches: (locator: EncounterLocator) => boolean): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const check = () => {
+    const { encounter } = useEncounterStore.getState();
+    if (!encounter || !matches({ campaignId: encounter.campaignId, encounterId: encounter.id })) resolve();
+  };
+  const stop = useEncounterStore.subscribe(check);
+  // On a remote DM the desktop closes it, which a lost connection prevents.
+  const timer = setTimeout(
+    () => reject(new Error('The encounter is still open on the Play screen; its files were left as they are')),
+    CLOSE_TIMEOUT_MS,
+  );
+  check();
+  try {
+    await promise;
+  } finally {
+    clearTimeout(timer);
+    stop();
+  }
+}
 
 export const useAppStore = create<AppState>((set, get) => ({
   repository: new Repository(isTauri() ? new TauriStorage() : new BrowserStorage()),
   roots: null,
   settings: null,
+  loading: 'Loading…',
   route: { page: 'home' },
   notices: [],
   leaveGuard: null,
@@ -96,13 +130,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   forgetEncounter: async (match) => {
     const settings = get().settings;
     const active = settings?.lastEncounter;
-    const hit =
-      active &&
-      active.campaignId === match.campaignId &&
-      (!match.encounterId || active.encounterId === match.encounterId);
-    if (settings && hit) {
+    const matches = (locator: EncounterLocator) =>
+      locator.campaignId === match.campaignId && (!match.encounterId || locator.encounterId === match.encounterId);
+    if (settings && active && matches(active)) {
       await get().setSettings({ ...settings, lastEncounter: null });
     }
+    await encounterClosed(matches);
+    await flushPendingWrites();
   },
   reportError: (error) => {
     console.error(error);
@@ -122,7 +156,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     // A remote DM's settings are the desktop's: the desktop saves them, and
     // the encounter switch reaches it through the mirror.
     if (get().repository.storage.kind !== 'remote-dm') {
-      const write = settingsWrites.then(() => get().repository.saveSettings(settings));
+      const write = trackSettings(settingsWrites.then(() => get().repository.saveSettings(settings)));
       // The queue only orders writes; the caller still gets this write's error.
       settingsWrites = write.catch(() => undefined);
       const saved = await write;
@@ -158,5 +192,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       }),
     ]);
     set({ roots, settings });
+    const { secretsNotice } = repository;
+    repository.secretsNotice = null;
+    // Stays until dismissed, unlike `notify`: the DM has to act on it.
+    if (secretsNotice !== null) {
+      set((s) => ({ notices: [...s.notices, { id: nextNoticeId++, kind: 'info', message: secretsNotice }] }));
+    }
   },
 }));

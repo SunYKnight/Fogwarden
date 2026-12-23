@@ -1,7 +1,8 @@
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { create } from 'zustand';
 import { Button } from './Button';
+import { focusInto, trapTab } from './focus';
 import { useLayer } from './layers';
 
 interface DialogProps {
@@ -12,19 +13,12 @@ interface DialogProps {
   width?: number;
 }
 
-const FOCUSABLE =
-  'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), ' +
-  'a[href], [tabindex]:not([tabindex="-1"])';
-
-/** Keeps Tab inside the dialog: from the last element to the first and back. */
-function trapTab(event: KeyboardEvent<HTMLDivElement>): void {
-  const items = [...event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)];
-  const edge = event.shiftKey ? items[0] : items.at(-1);
-  if (event.key === 'Tab' && edge && document.activeElement === edge) {
-    event.preventDefault();
-    (event.shiftKey ? items.at(-1) : items[0])?.focus();
-  }
-}
+// Fields first, then the primary button; Cancel only when there is none.
+const FIRST_FOCUS = [
+  '.dialog-body :is(input, select, textarea)',
+  '.dialog-foot .btn-primary',
+  '.dialog-foot button',
+] as const;
 
 /** Modal dialog: Esc and the backdrop close it, focus moves into it on open and back on close. */
 export function Dialog({ title, onClose, children, footer, width = 520 }: DialogProps) {
@@ -34,13 +28,7 @@ export function Dialog({ title, onClose, children, footer, width = 520 }: Dialog
   // it would pull focus back on every parent render.
   useEffect(() => {
     const previous = document.activeElement;
-    // Fields first, then the primary button; Cancel only when there is none.
-    const root = box.current;
-    const first =
-      root?.querySelector<HTMLElement>('.dialog-body input, .dialog-body select, .dialog-body textarea') ??
-      root?.querySelector<HTMLElement>('.dialog-foot .btn-primary') ??
-      root?.querySelector<HTMLElement>('.dialog-foot button');
-    first?.focus();
+    if (box.current) focusInto(box.current, FIRST_FOCUS);
     return () => {
       if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
     };
@@ -53,6 +41,7 @@ export function Dialog({ title, onClose, children, footer, width = 520 }: Dialog
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        tabIndex={-1}
         style={{ width }}
         onKeyDown={trapTab}
       >

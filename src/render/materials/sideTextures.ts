@@ -1,3 +1,4 @@
+import { invalidate } from '@react-three/fiber';
 import { useEffect, useMemo } from 'react';
 import { DataTexture, NoColorSpace, RepeatWrapping, SRGBColorSpace, type ColorSpace, type Texture } from 'three';
 import { defaultGraphicsSettings, type AssetRef } from '@/core/model';
@@ -56,6 +57,7 @@ async function loadTiling(url: string, edgePx: number, colorSpace: ColorSpace): 
 function fill(slot: TextureSlot, loading: Promise<Texture>): void {
   loading.then((texture) => {
     slot.value = texture;
+    invalidate();
   }, useAppStore.getState().reportError);
 }
 
@@ -115,6 +117,7 @@ function acquireOwn(repository: Repository, ref: AssetRef): void {
         if (entry.refs > 0) {
           entry.texture = texture;
           entry.slot.value = texture;
+          invalidate();
         } else {
           texture.dispose();
         }

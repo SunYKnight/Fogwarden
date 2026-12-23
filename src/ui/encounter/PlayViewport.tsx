@@ -17,6 +17,7 @@ import { Button, Dialog, Icon, Popover, ToolButton, type IconName } from '../kit
 import { placementNote } from './areaCommands';
 import { AreaTemplatePicker } from './AreaPicker';
 import { targetWarning } from './combatantCommands';
+import { useEncounterFields } from './encounterFields';
 import { EncounterOverlay } from './EncounterOverlay';
 import { handleEncounterPointer } from './encounterPointer';
 import { cancelInteraction, chooseTool, useEncounterUi } from './encounterUiStore';
@@ -252,7 +253,7 @@ function FogPanel() {
 
 /** Shows the canvas as a player link of the party or of one character shows it. */
 function ViewAsPicker({ view }: { view: ViewAsChoice | null }) {
-  const encounter = useEncounterStore((s) => s.encounter);
+  const encounter = useEncounterFields('combatants');
   const choices = useMemo(() => (encounter ? viewAsChoices(encounter) : []), [encounter]);
   const shown = view?.id ?? null;
   const options = [

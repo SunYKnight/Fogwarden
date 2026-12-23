@@ -7,11 +7,8 @@ import {
 } from '@/core/campaign/journal';
 import { CampaignFiles, JOURNAL } from '@/data/campaignFiles';
 import { useAppStore } from './appStore';
+import { campaignDocsChanged, queueCampaignWrite } from './campaignDocs';
 import { useEncounterStore } from './encounterStore';
-
-// Appends run one after another, so two events never read the same file
-// version and the second write drops the first one's lines.
-let writes: Promise<unknown> = Promise.resolve();
 
 /**
  * Adds timeline lines (prefixed with the time of day) to the campaign's current session entry, creating the
@@ -22,7 +19,7 @@ export function appendToJournal(
   lines: string[],
   encounterId: string | null,
 ): Promise<JournalEntry> {
-  const run = writes.then(async () => {
+  return queueCampaignWrite(async () => {
     const files = new CampaignFiles(useAppStore.getState().repository.storage, campaignId);
     const { docs } = await files.list(JOURNAL);
     const now = new Date();
@@ -40,14 +37,12 @@ export function appendToJournal(
         lines.map((l) => `- ${time} ${l}`),
       ),
     });
+    campaignDocsChanged();
     if (created) {
       useAppStore.getState().notify(`Journal: started "${saved.title}"`, 'info');
     }
     return saved;
   });
-  // The caller gets the failure through `run`; the queue goes on.
-  writes = run.catch(() => undefined);
-  return run;
 }
 
 /** Writes combat start and end, fallen combatants, XP and loot of the running encounter to the journal. */

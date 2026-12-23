@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { bytesToHex } from '@/core/binary';
+import { errorMessage } from '@/core/errors';
 import { assetRefSchema, type AssetRef } from '@/core/model';
 import { isHistoryPath } from '@/data/history';
 import type { SyncPayload } from './protocol';
@@ -11,6 +12,7 @@ import {
   playerUploadTarget,
   playerBundleSchema,
   RELAY_API_VERSION,
+  RELAY_ASSET_TYPES,
   RELAY_DM_PROTOCOL,
   RELAY_HASH_HEADER,
   relayMissingResponseSchema,
@@ -173,10 +175,23 @@ interface Upload {
   bytes: Uint8Array<ArrayBuffer>;
 }
 
+/** An asset the relay has or is about to get. */
+interface Tracked {
+  /** Data area paths of the asset and the files it loads; a write to one makes the relay's copy outdated. */
+  paths: string[];
+  confirmed: boolean;
+}
+
+/** Rejection reasons as one error; null without any. */
+function failureOf(results: PromiseSettledResult<unknown>[]): Error | null {
+  const messages = results.flatMap((r) => (r.status === 'rejected' ? [errorMessage(r.reason)] : []));
+  return messages.length > 0 ? new Error(`Online players miss files: ${messages.join('; ')}`) : null;
+}
+
 /** Uploads assets and the player bundle, skipping files the relay already has with the same SHA-256. */
 export class RelayUploader {
-  /** Asset keys the relay confirmed during this connection. */
-  private readonly confirmed = new Set<string>();
+  /** By asset key, during this connection; an entry `forget` removed counts for nothing. */
+  private readonly tracked = new Map<string, Tracked>();
 
   constructor(
     private readonly baseUrl: string,
@@ -184,46 +199,88 @@ export class RelayUploader {
     private readonly readAsset: ReadBytes<AssetRef>,
   ) {}
 
-  private async upload(files: Upload[]): Promise<void> {
+  /** The targets of `files` whose content the relay lacks. */
+  private async missing(files: Upload[]): Promise<Set<string>> {
     const request: RelayMissingRequest = { files: files.map(({ target, sha256 }) => ({ target, sha256 })) };
     const response = await relayFetch(this.baseUrl, this.dmKey, '/api/missing', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(request),
     });
-    const missing = new Set(relayMissingResponseSchema.parse(await response.json()).missing);
-    // One after another in the given order: the player page must land last.
-    for (const file of files.filter((f) => missing.has(f.target))) {
-      await relayFetch(this.baseUrl, this.dmKey, file.target, {
-        method: 'PUT',
-        headers: { [RELAY_HASH_HEADER]: file.sha256 },
-        body: file.bytes,
-      });
+    return new Set(relayMissingResponseSchema.parse(await response.json()).missing);
+  }
+
+  private async put(file: Upload): Promise<void> {
+    await relayFetch(this.baseUrl, this.dmKey, file.target, {
+      method: 'PUT',
+      headers: { [RELAY_HASH_HEADER]: file.sha256 },
+      body: file.bytes,
+    });
+  }
+
+  /** Makes the relay read the data file or folder `path` again before players need it; '' stands for all. */
+  forget(path: string): void {
+    for (const [key, { paths }] of this.tracked) {
+      if (paths.some((p) => path === '' || p === path || p.startsWith(`${path}/`))) {
+        this.tracked.delete(key);
+      }
     }
   }
 
-  private async read(ref: AssetRef): Promise<Upload[]> {
+  /** The asset and the files it loads; adds their data area paths to `paths` before reading them. */
+  private async read(ref: AssetRef, paths: string[]): Promise<Upload[]> {
     if (ref.area === 'data' && isHistoryPath(ref.path)) {
       throw new Error(`${ref.path} is a kept old version and never leaves this computer`);
     }
-    const bytes = await this.readAsset(ref);
     const ext = fileExtension(ref.path);
+    // Asked about one such file, the relay refuses the whole list.
+    if (RELAY_ASSET_TYPES[ext] === undefined) {
+      throw new Error(`${ref.path} has a file type players cannot load`);
+    }
+    if (ref.area === 'data') {
+      paths.push(ref.path);
+    }
+    const bytes = await this.readAsset(ref);
     const sides = ext === 'gltf' || ext === 'glb' ? modelSideFiles(ref, bytes) : [];
     const own = { target: assetTarget(ref.area, ref.path), sha256: await sha256Hex(bytes), bytes };
-    const sideFiles = await Promise.all(sides.map((side) => this.read(side.ref)));
+    const sideFiles = await Promise.all(sides.map((side) => this.read(side.ref, paths)));
     return [own, ...sideFiles.flat()];
   }
 
-  /** Makes sure the relay holds every asset in `refs` (and model side files) before players need them. */
+  /**
+   * Makes sure the relay holds every asset in `refs` (and model side files) before players need them. An asset that
+   * fails keeps none of the others back; the failures are thrown at the end and tried again next time.
+   */
   async ensure(refs: AssetRef[]): Promise<void> {
     const keys = new Map(refs.map((ref) => [`${ref.area}/${ref.path}`, ref]));
-    const fresh = [...keys].filter(([key]) => !this.confirmed.has(key));
-    if (fresh.length > 0) {
-      const files = await Promise.all(fresh.map(([, ref]) => this.read(ref)));
-      await this.upload(files.flat());
-      for (const [key] of fresh) {
-        this.confirmed.add(key);
-      }
+    const fresh = [...keys].filter(([key]) => this.tracked.get(key)?.confirmed !== true);
+    const read = await Promise.allSettled(
+      fresh.map(async ([key, ref]) => {
+        const asset: Tracked = { paths: [], confirmed: false };
+        this.tracked.set(key, asset);
+        return { asset, files: await this.read(ref, asset.paths) };
+      }),
+    );
+    const readable = read.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+    const missing =
+      readable.length > 0 ? await this.missing(readable.flatMap(({ files }) => files)) : new Set<string>();
+    const stored: PromiseSettledResult<void>[] = [];
+    // One asset after another: many at once would share a slow uplink.
+    for (const { asset, files } of readable) {
+      const due = files.filter((file) => missing.has(file.target));
+      const store = async () => {
+        for (const file of due) {
+          await this.put(file);
+          // Two models may load the same file.
+          missing.delete(file.target);
+        }
+        asset.confirmed = true;
+      };
+      stored.push(...(await Promise.allSettled([store()])));
+    }
+    const failure = failureOf([...read, ...stored]);
+    if (failure) {
+      throw failure;
     }
   }
 
@@ -240,7 +297,11 @@ export class RelayUploader {
         return { target: bundleTarget(path), sha256: await sha256Hex(bytes), bytes };
       }),
     );
-    await this.upload(files);
+    const missing = await this.missing(files);
+    // One after another in the given order: the player page must land last.
+    for (const file of files.filter((f) => missing.has(f.target))) {
+      await this.put(file);
+    }
   }
 }
 

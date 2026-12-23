@@ -10,7 +10,7 @@ import {
   worldVec3Schema,
 } from './common';
 
-export const MAP_SCHEMA_VERSION = 3;
+export const MAP_SCHEMA_VERSION = 4;
 
 /** Built-in looks of steep faces; `projected` keeps the battlemap. New ids are appended, never renamed. */
 export const SIDE_MATERIALS = [
@@ -183,6 +183,10 @@ export const lightSchema = z.object({
 });
 export type MapLight = z.infer<typeof lightSchema>;
 
+/** Box around a 3D model in the model's own units. */
+export const modelBoundsSchema = z.object({ min: worldVec3Schema, max: worldVec3Schema });
+export type ModelBounds = z.infer<typeof modelBoundsSchema>;
+
 export const propSchema = z.object({
   id: idSchema,
   name: z.string(),
@@ -195,6 +199,11 @@ export const propSchema = z.object({
   occludesSight: z.boolean(),
   blocksMovement: z.boolean(),
   walkable: z.boolean(),
+  /**
+   * The unscaled model's box, so rules and fog know the prop's size without loading it. Absent until measured:
+   * `Repository.load` adds it to props that need it.
+   */
+  bounds: modelBoundsSchema.optional(),
 });
 export type Prop = z.infer<typeof propSchema>;
 
@@ -222,6 +231,11 @@ export const heightmapSchema = z.object({
   file: z.literal('terrain.png'),
   baseFt: z.number(),
   feetPerUnit: z.number().positive(),
+  /**
+   * Base64 of the PNG these numbers belong to, while a save still has to write it to `file`; it then counts
+   * instead of the file. Saving terrain and numbers in one write keeps a crash from mixing two versions.
+   */
+  pending: z.string().optional(),
 });
 export type HeightmapRef = z.infer<typeof heightmapSchema>;
 

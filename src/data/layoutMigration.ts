@@ -47,6 +47,7 @@ const portraitIndexSchema = z.object({
   portraits: z.record(z.string(), z.object({ image: assetRefSchema.nullable(), token: assetRefSchema.nullable() })),
 });
 
+type PortraitIndex = z.infer<typeof portraitIndexSchema>;
 type Pictures = Pick<Creature, PictureKind>;
 
 /** JSON with object keys sorted, so equal documents compare equal whatever their key order. */
@@ -75,13 +76,16 @@ class LayoutMigration {
     return this.repository.storage;
   }
 
-  /** Runs one document's conversion; a failure is recorded under `path` and the old file stays. */
-  async convert(path: string, run: () => Promise<void>): Promise<void> {
+  /** Runs one document's conversion and says whether it worked; a failure is recorded and the old file stays. */
+  async convert(path: string, run: () => Promise<void>): Promise<boolean> {
+    let converted = true;
     try {
       await run();
     } catch (error) {
+      converted = false;
       this.problems.push({ area: 'data', path, message: `Kept in the old format: ${errorMessage(error)}` });
     }
+    return converted;
   }
 
   private async readJson(path: string): Promise<unknown> {
@@ -141,8 +145,21 @@ class LayoutMigration {
     await this.storage.remove(oldPath);
   }
 
+  /** Pictures a creature from the index unless it has some by name: those are newer than the index. */
   async portrait(id: string, pictures: Pictures): Promise<void> {
-    await this.withCreatureCleanup(id, () => this.movePictures(id, pictures));
+    if (!(await this.repository.hasOwnPictures(id))) {
+      await this.withCreatureCleanup(id, () => this.movePictures(id, pictures));
+    }
+  }
+
+  /** Leaves only the entries `left` in the index, so none is applied again over a picture the DM set since. */
+  async keepPortraits(left: PortraitIndex['portraits']): Promise<void> {
+    if (Object.keys(left).length === 0) {
+      await this.storage.remove(PORTRAITS_PATH);
+    } else {
+      const index: PortraitIndex = { schema: 'portraits', version: 1, portraits: left };
+      await this.storage.writeText(PORTRAITS_PATH, `${JSON.stringify(index, null, 2)}\n`);
+    }
   }
 
   /** Version of a JSON document; documents of the current layout are left alone. */
@@ -221,7 +238,9 @@ class LayoutMigration {
       await this.repository.storeEncounter(expected);
       const reread = await this.repository.loadEncounter(campaignId, id);
       const size = await this.repository.encounterFogSize(expected);
-      requireSame(reread, { ...expected, fog: storableFog(expected.fog, size) }, 'The encounter folder');
+      // Fog without its map cannot be stored; the reread one says so.
+      const { unread: _unread, ...fog } = reread.fog;
+      requireSame({ ...reread, fog }, { ...expected, fog: storableFog(expected.fog, size) }, 'The encounter folder');
     } catch (error) {
       await this.storage.remove(dir);
       throw error;
@@ -249,11 +268,15 @@ export async function migrateDataRoot(repository: Repository): Promise<LoadProbl
   const creatureIds = (await storage.list('data', CREATURES))
     .filter((e) => !e.isDir && e.name.endsWith('.json') && !e.name.endsWith(SHEET_FILE))
     .map((e) => e.name.slice(0, -'.json'.length));
+  const done = new Set<string>();
   for (const id of creatureIds) {
-    await run.convert(`${CREATURES}/${id}.json`, () => run.creature(id, index[id]));
+    if (await run.convert(`${CREATURES}/${id}.json`, () => run.creature(id, index[id]))) done.add(id);
   }
   for (const [id, pictures] of Object.entries(index).filter(([id]) => !creatureIds.includes(id))) {
-    await run.convert(`${CREATURES}/${id}`, () => run.portrait(id, pictures));
+    if (await run.convert(`${CREATURES}/${id}`, () => run.portrait(id, pictures))) done.add(id);
+  }
+  if (Object.keys(index).some((id) => done.has(id))) {
+    await run.keepPortraits(Object.fromEntries(Object.entries(index).filter(([id]) => !done.has(id))));
   }
   // Every start reads each version: a conversion cut short before its last
   // write (the v1 JSON) is redone, however many new files it wrote.
@@ -269,9 +292,6 @@ export async function migrateDataRoot(repository: Repository): Promise<LoadProbl
       const id = file.name.slice(0, -'.json'.length);
       await run.convert(`campaigns/${campaign.name}/encounters/${file.name}`, () => run.encounter(campaign.name, id));
     }
-  }
-  if (run.problems.length === 0 && Object.keys(index).length > 0) {
-    await storage.remove(PORTRAITS_PATH);
   }
   if (run.problems.length === 0 && run.moved.size > 0) {
     await run.removeMovedPictures();

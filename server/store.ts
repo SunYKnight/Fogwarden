@@ -5,6 +5,8 @@ import type { IncomingMessage } from 'node:http';
 import { dirname, join, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import {
   PLAYER_UPLOAD_MAX_BYTES,
   PLAYER_UPLOAD_SNIFF_BYTES,
@@ -24,6 +26,7 @@ export class HttpError extends Error {
 }
 
 const SEGMENT = /^[^/\\\0:]+$/;
+const gzipAsync = promisify(gzip);
 
 /**
  * Absolute file below `root` for a '/'-separated relative path. Rejects empty, `.` and `..` segments,
@@ -48,6 +51,7 @@ interface Hashed {
 /** Uploaded files with a SHA-256 cache, so "is this file current" never rereads a large map image twice. */
 export class FileStore {
   private readonly hashes = new Map<string, Hashed>();
+  private readonly gzipped = new Map<string, { sha256: string | null; body: Promise<Buffer> }>();
 
   constructor(private readonly root: string) {}
 
@@ -69,6 +73,19 @@ export class FileStore {
     const sha256 = hash.digest('hex');
     this.hashes.set(file, { size: info.size, mtimeMs: info.mtimeMs, sha256 });
     return sha256;
+  }
+
+  /** The gzip form of a file whose current hash is `sha256`; compressed once per content, kept in memory. */
+  gzip(file: string, sha256: string | null): Promise<Buffer> {
+    const cached = this.gzipped.get(file);
+    const fresh = cached?.sha256 === sha256 ? cached : undefined;
+    const body = fresh?.body ?? readFile(file).then((bytes) => gzipAsync(bytes));
+    if (!fresh) {
+      this.gzipped.set(file, { sha256, body });
+      // A failed read is tried again by the next request.
+      body.catch(() => this.gzipped.delete(file));
+    }
+    return body;
   }
 
   /**

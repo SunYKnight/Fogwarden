@@ -113,6 +113,25 @@ export function damStandIn(entry: DamCatalogEntry): StandInSlot | null {
   return SLOT_WORDS.find(([, triggers]) => triggers.some((w) => words.has(w)))?.[0] ?? null;
 }
 
+const PLANT_SLOTS: ReadonlySet<StandInSlot | null> = new Set<StandInSlot>([
+  'conifer',
+  'tree',
+  'fern',
+  'flower',
+  'ivy',
+  'bush',
+]);
+
+/** Whether a prop is a tree, bush or other plant going by its name or its model's file name. */
+export function isPlant(name: string, modelPath: string): boolean {
+  const file = modelPath.slice(modelPath.lastIndexOf('/') + 1);
+  return [name, file].some((text) => {
+    // "OakTree" and "bushes" are the words "oak", "tree" and "bush".
+    const words = text.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/(?<=sh)es(?![a-z])|s(?![a-z])/gi, '');
+    return PLANT_SLOTS.has(damStandIn({ name: words, keywords: [], sizeFt: null }));
+  });
+}
+
 /**
  * Feet per model unit that fits a model of `modelSize` into the kind's box: as wide as the
  * kind's footprint unless that makes it taller than the kind (a thin candlestick standing in

@@ -5,13 +5,12 @@ import { PARTY_VIEW } from '@/core/model';
 import { startDmSound } from '@/sound/dmSound';
 import { reloadSounds } from '@/sound/soundStore';
 import { useAppStore, type Route } from '@/state/appStore';
-import { flushEncounter, flushMap, startAutosave } from '@/state/autosave';
-import { useEditorStore } from '@/state/editorStore';
-import { useEncounterStore } from '@/state/encounterStore';
+import { startAutosave } from '@/state/autosave';
 import { startCalendarSync } from '@/state/calendarStore';
 import { startJournalRecorder } from '@/state/journalRecorder';
 import { useLanStore } from '@/state/lanStore';
 import { useLibraryStore } from '@/state/libraryStore';
+import { flushPendingWrites, hasPendingWrites } from '@/state/pendingWrites';
 import { startPlayerUploads } from '@/state/playerUploadStore';
 import { useRelayStore } from '@/state/relayStore';
 import { startAutoUpdateCheck } from '@/state/updateStore';
@@ -20,7 +19,7 @@ import { startDmMirrorPublisher, startRemoteDm, useRemoteDmStore } from '@/sync/
 import { startDmPublisher } from '@/sync/dmPublisher';
 import { startFogTracker } from '@/sync/fogTracker';
 import { startLinkServers } from '@/sync/linkCards';
-import { flushPartySessions, startPartySessions } from '@/sync/partySession';
+import { startPartySessions } from '@/sync/partySession';
 import { createLocalTransport, LocalViewTransport } from '@/sync/transports';
 import { startViewLinks, useViewLinksStore } from '@/sync/views';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -88,7 +87,7 @@ async function confirmClose(event: CloseRequestedEvent): Promise<void> {
   try {
     const leave = leaveGuard ? await leaveGuard() : true;
     if (leave) {
-      await Promise.all([flushMap(), flushEncounter(), flushPartySessions()]);
+      await flushPendingWrites();
     } else {
       event.preventDefault();
     }
@@ -101,11 +100,9 @@ async function confirmClose(event: CloseRequestedEvent): Promise<void> {
 // A browser tab cannot be held open until a save ends: the browser asks
 // whether to leave while edits are unsaved, and the save starts meanwhile.
 function warnUnsaved(event: BeforeUnloadEvent): void {
-  const editor = useEditorStore.getState();
-  const encounter = useEncounterStore.getState();
-  if (editor.revision !== editor.savedRevision || encounter.revision !== encounter.savedRevision) {
+  if (hasPendingWrites()) {
     event.preventDefault();
-    Promise.all([flushMap(), flushEncounter(), flushPartySessions()]).catch(useAppStore.getState().reportError);
+    flushPendingWrites().catch(useAppStore.getState().reportError);
   }
 }
 
@@ -164,6 +161,8 @@ export function DmApp() {
   const route = useAppStore((s) => s.route);
   const reportError = useAppStore((s) => s.reportError);
   const [ready, setReady] = useState(false);
+  // What a data folder switch waits for; null while the settings are loaded.
+  const loading = useAppStore((s) => (s.settings ? null : s.loading));
   const remoteHost = useRemoteDmStore((s) => s.host);
 
   useEffect(() => {
@@ -203,12 +202,12 @@ export function DmApp() {
       <NavRail />
       <main className="shell-main">
         {remoteHost !== null && <RemoteDmBanner host={remoteHost} />}
-        {ready ? (
+        {ready && loading === null ? (
           <ErrorBoundary resetKey={JSON.stringify(route)}>
             <Page route={route} />
           </ErrorBoundary>
         ) : (
-          <div className="waiting">Loading…</div>
+          <div className="waiting">{loading ?? 'Loading…'}</div>
         )}
       </main>
       <ToastHost />

@@ -4,17 +4,23 @@ import { existsSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AssetRef, StorageArea } from '../src/core/model';
-import { StorageError, type DirEntry, type Storage, type StorageRoots } from '../src/data/storage';
+import { StorageError, type DirEntry, type SecretStore, type Storage, type StorageRoots } from '../src/data/storage';
 
 /** Same layout as `src-tauri/src/history.rs`, so the app's Settings > History lists what the tools replaced. */
 const HISTORY_DIR = 'history';
 const OBJECTS_DIR = '.objects';
 
-/** Today's history folder name, `YYYY-MM-DD` in local time like the app's. */
-function today(): string {
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** History folder of the day `at`, `YYYY-MM-DD` in local time like the app's. */
+function dayFolder(at: Date): string {
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+}
+
+/** History folder of what is removed at `at`, like `history::removal_folder`. */
+function removalFolder(at: Date): string {
+  const time = [at.getHours(), at.getMinutes(), at.getSeconds()].map(pad).join('-');
+  return `${dayFolder(at)} ${time} before removal`;
 }
 
 /** Files below the folder `dir`, relative to it. */
@@ -27,12 +33,22 @@ async function filesUnder(dir: string): Promise<string[]> {
 export class NodeStorage implements Storage {
   // Same on-disk semantics as the desktop storage.
   readonly kind = 'tauri' as const;
+  readonly secrets: SecretStore;
   private dataRoot: string;
   private readonly contentRoot: string;
 
   constructor(dataRoot: string, contentRoot: string) {
     this.dataRoot = resolve(dataRoot);
     this.contentRoot = resolve(contentRoot);
+    // Beside the first data root: the app's own file is not the tools'.
+    const file = `${this.dataRoot}.secrets.json`;
+    this.secrets = {
+      read: async () => ({ place: file, text: existsSync(file) ? await readFile(file, 'utf8') : null }),
+      write: async (text) => {
+        await writeFile(`${file}.tmp`, text, { mode: 0o600 });
+        await rename(`${file}.tmp`, file);
+      },
+    };
   }
 
   /** Only plain relative segments: no absolute paths, drive letters or `..`. */
@@ -64,12 +80,12 @@ export class NodeStorage implements Storage {
   }
 
   /**
-   * Keeps the current content of the data file `parts` in today's history folder before `replacement` (null:
-   * removal) replaces it, like `history::keep`: once per file and day, contents stored once and hard-linked.
+   * Keeps the current content of the data file `parts` in the history folder `folder` before `replacement` (null:
+   * removal) replaces it, like `history::keep`: once per file and folder, contents stored once and hard-linked.
    */
-  private async keep(parts: string[], replacement: Uint8Array | null): Promise<void> {
+  private async keep(parts: string[], replacement: Uint8Array | null, folder: string): Promise<void> {
     const current = join(this.dataRoot, ...parts);
-    const copy = join(this.dataRoot, HISTORY_DIR, today(), ...parts);
+    const copy = join(this.dataRoot, HISTORY_DIR, folder, ...parts);
     const staged = parts.some((p) => p.endsWith('.importing'));
     if (existsSync(current) && statSync(current).isFile() && !existsSync(copy) && !staged) {
       const bytes = await readFile(current);
@@ -89,7 +105,7 @@ export class NodeStorage implements Storage {
   private async writeData(relative: string, data: string | Uint8Array): Promise<void> {
     const parts = this.writableParts(relative);
     const bytes = typeof data === 'string' ? Buffer.from(data) : data;
-    await this.keep(parts, bytes);
+    await this.keep(parts, bytes, dayFolder(new Date()));
     await NodeStorage.writeFileAtomic(join(this.dataRoot, ...parts), bytes);
   }
 
@@ -143,8 +159,9 @@ export class NodeStorage implements Storage {
       throw new StorageError('Refusing to remove the data root', path);
     }
     const files = existsSync(target) && statSync(target).isDirectory() ? await filesUnder(target) : [''];
+    const folder = removalFolder(new Date());
     for (const file of files) {
-      await this.keep([...parts, ...this.parts(file)], null);
+      await this.keep([...parts, ...this.parts(file)], null, folder);
     }
     await rm(target, { recursive: true, force: true });
   }

@@ -24,6 +24,7 @@ import {
   type SheetEditMode,
   type Skill,
   type SpeedKind,
+  type Terrain,
   type Weather,
 } from '@/core/model';
 import type { Item } from '@/core/items';
@@ -32,7 +33,10 @@ import type { RollMode } from '@/core/rules/dice';
 import type { CameraState } from '@/render/CameraRig';
 import { RELAY_VIEW_PATTERN } from './relayApi';
 
-export const SYNC_PROTOCOL_VERSION = 4;
+export const SYNC_PROTOCOL_VERSION = 5;
+
+/** The filtered map without its terrain heights, which travel in their own `terrain` message. */
+export type PlayerMap = Omit<BattleMap, 'terrain'> & { terrain: Omit<Terrain, 'heights'> };
 
 /**
  * Combatant fields players may see; hidden combatants are never sent. `name` is what players read: an enemy's
@@ -157,6 +161,12 @@ export interface PlayerChatLine {
   whisper: boolean;
 }
 
+/** A view's own sheet edit or own condition in the DM's queue; `before` as `PendingSheetEdit` keeps it. */
+export interface PlayerWaitingEdit {
+  edit: PlayerChange;
+  before: string;
+}
+
 /** Picture, video or text the DM shows; text travels inline, pictures and videos as assets. */
 export interface PlayerHandout {
   /** New for every show, so a handout the player closed opens again when the DM shows it again. */
@@ -207,11 +217,18 @@ export interface PlayerFog {
 export type SyncPayload =
   /**
    * Player asks the DM for a full resend (on connect or reconnect); `mapRevision` names the map it already has,
-   * which the DM then leaves out.
+   * which the DM then leaves out, together with the terrain that map stands on.
    */
   | { type: 'hello'; mapRevision?: number }
-  /** Map stripped of DM-only data (secret doors, hidden regions, notes); null clears the view. */
-  | { type: 'map'; revision: number; map: BattleMap | null }
+  /** Answers a page of another protocol version, whose envelope check then tells it to reload. */
+  | { type: 'version' }
+  /**
+   * Terrain heights (base64, `Terrain.heights`) of the maps that follow; megabytes, so they go out only when they
+   * or the grid they are sampled on change, always before the first map standing on them.
+   */
+  | { type: 'terrain'; revision: number; heights: string }
+  /** Map with only what players may know (`filterMapForPlayers`); null clears the view. */
+  | { type: 'map'; revision: number; map: PlayerMap | null }
   | { type: 'encounter'; encounter: PlayerEncounter | null }
   | { type: 'fog'; fog: PlayerFog | null }
   | { type: 'camera'; camera: CameraState | null }
@@ -250,6 +267,8 @@ export type SyncPayload =
    * The party view never gets any.
    */
   | { type: 'chatLines'; lines: PlayerChatLine[]; reset: boolean }
+  /** All of this view's changes waiting for the DM, in every resend: it replaces what the page thinks waits. */
+  | { type: 'waitingEdits'; edits: PlayerWaitingEdit[] }
   /** The character's private notes as the DM stored them. */
   | { type: 'notes'; text: string }
   /**
@@ -370,7 +389,8 @@ export function rebuildPlayerMessage(text: string, view: string): string | null 
 }
 
 export interface SyncTransport {
-  send(payload: SyncPayload): void;
+  /** False when the payload could not leave, e.g. while the socket reconnects; it is not sent later either. */
+  send(payload: SyncPayload): boolean;
   /** Calls `handler` for messages sent by the other side only. */
   subscribe(handler: (payload: SyncPayload) => void): () => void;
   close(): void;

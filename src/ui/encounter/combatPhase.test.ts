@@ -29,13 +29,12 @@ describe('combatPhase', () => {
   });
 
   it('is set up before the first round and combat from round 1', () => {
-    expect(combatPhase(encounter({}), false)).toBe('setup');
-    expect(combatPhase(encounter({ round: 1 }), false)).toBe('combat');
+    expect(combatPhase(0, false)).toBe('setup');
+    expect(combatPhase(1, false)).toBe('combat');
   });
 
   it('is wrap up only while the DM ends combat', () => {
-    expect(combatPhase(encounter({ round: 3 }), true)).toBe('wrapup');
-    expect(combatPhase(encounter({ round: 0, log: FOUGHT }), false)).toBe('setup');
+    expect(combatPhase(3, true)).toBe('wrapup');
   });
 });
 

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { createPortal } from 'react-dom';
 import { create } from 'zustand';
 import { Icon, type IconName } from './icons';
+import { focusInto, trapTab } from './focus';
 import { useLayer } from './layers';
 
 type Placement = 'below' | 'right';
@@ -14,7 +15,13 @@ interface PopoverProps {
   label: string;
 }
 
-/** Floating panel anchored to its trigger; closes on outside click and Esc. */
+/** A trigger that is typed into keeps the focus: its panel only lists what the text finds. */
+const TYPING = 'input, textarea, [contenteditable]';
+
+/**
+ * Floating panel anchored to its trigger; closes on outside click and Esc. The panel takes the focus on open (a
+ * menu inside it its first item), so Tab starts there, and gives it back to the trigger on close.
+ */
 export function Popover({ trigger, children, placement = 'below', label }: PopoverProps) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ left: 0, top: 0 });
@@ -45,10 +52,30 @@ export function Popover({ trigger, children, placement = 'below', label }: Popov
     return () => observer.disconnect();
   }, [open, placement]);
 
-  useLayer(open, () => setOpen(false));
+  // Closed by a click, the focus stays off the trigger: a pointer user's next
+  // Space is the page's shortcut, not another press of the trigger.
+  const byPointer = useRef(false);
+  useLayer(open, () => {
+    byPointer.current = false;
+    setOpen(false);
+  });
+  useEffect(() => {
+    const trigger = anchor.current;
+    if (open && panel.current && !trigger?.querySelector(TYPING)) {
+      byPointer.current = false;
+      focusInto(panel.current, ['[role="menu"] *']);
+    }
+    return () => {
+      // Gone with the panel; focus the user moved elsewhere stays there.
+      if (open && !byPointer.current && trigger && document.activeElement === document.body) {
+        trigger.querySelector<HTMLElement>('button, input, [tabindex]')?.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
+      byPointer.current = true;
       if (!panel.current?.contains(target) && !anchor.current?.contains(target)) setOpen(false);
     };
     if (open) window.addEventListener('mousedown', onDown);
@@ -63,7 +90,18 @@ export function Popover({ trigger, children, placement = 'below', label }: Popov
       </span>
       {open &&
         createPortal(
-          <div ref={panel} className="popover" role="dialog" aria-label={label} style={pos}>
+          <div
+            ref={panel}
+            className="popover"
+            role="dialog"
+            aria-label={label}
+            tabIndex={-1}
+            style={pos}
+            onKeyDown={(e) => {
+              byPointer.current = false;
+              trapTab(e);
+            }}
+          >
             {typeof children === 'function' ? children(close) : children}
           </div>,
           document.body,

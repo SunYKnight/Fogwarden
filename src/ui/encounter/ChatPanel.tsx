@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CHAT_EVERYONE, CHAT_TO_DM, PARTY_VIEW, type ChatLine, type Encounter } from '@/core/model';
+import { CHAT_EVERYONE, CHAT_TO_DM, PARTY_VIEW, type ChatLine } from '@/core/model';
 import { useEncounterStore } from '@/state/encounterStore';
 import { appendChat, chatLine, DM_NAME } from '@/sync/chat';
 import { useViewLinksStore } from '@/sync/views';
@@ -19,7 +19,8 @@ function receivers(line: ChatLine, nameOf: (view: string) => string): string {
  * The encounter's chat with the players' own links: every line, whispers included, and a line to everyone or
  * one character's view. The party view never gets chat.
  */
-export function ChatPanel({ encounter }: { encounter: Encounter }) {
+export function ChatPanel() {
+  const chat = useEncounterStore((s) => s.encounter?.chat) ?? [];
   const update = useEncounterStore((s) => s.update);
   const views = useViewLinksStore((s) => s.views);
   const features = useViewLinksStore((s) => s.features);
@@ -31,7 +32,7 @@ export function ChatPanel({ encounter }: { encounter: Encounter }) {
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' });
-  }, [encounter.chat.length]);
+  }, [chat.length]);
 
   const send = () => {
     const line = text.trim();
@@ -50,7 +51,7 @@ export function ChatPanel({ encounter }: { encounter: Encounter }) {
         </p>
       )}
       <div className="chat-lines" aria-live="polite">
-        {encounter.chat.map((line) => (
+        {chat.map((line) => (
           <div key={line.id} className={`chat-line ${line.kind}${line.to === CHAT_EVERYONE ? '' : ' whisper'}`}>
             <span className="muted small">{time(line.at)}</span> <strong>{line.name}</strong>{' '}
             <span className="muted small">{receivers(line, nameOf)}</span> {line.text}

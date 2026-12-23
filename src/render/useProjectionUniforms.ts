@@ -1,8 +1,10 @@
-import { useEffect, useMemo } from 'react';
+import { invalidate } from '@react-three/fiber';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { LinearMipmapLinearFilter, type Texture } from 'three';
 import { isVideoAsset } from '@/core/atmosphere/media';
 import { defaultGraphicsSettings, type BattleMap } from '@/core/model';
 import { useAppStore } from '@/state/appStore';
+import { useAnimation } from './animation';
 import {
   createProjectionUniforms,
   FOG_MODE_VALUE,
@@ -25,6 +27,8 @@ export function useProjectionUniforms(map: BattleMap, fogMode: FogMode): Project
   const textureSizePx =
     useAppStore((s) => s.settings?.graphics.textureSizePx) ?? defaultGraphicsSettings().textureSizePx;
   const { grid, image, terrain } = map;
+  const [playing, setPlaying] = useState(false);
+  useAnimation(playing);
 
   useEffect(() => {
     let cancelled = false;
@@ -44,19 +48,24 @@ export function useProjectionUniforms(map: BattleMap, fogMode: FogMode): Project
           } else {
             uniforms.uMap.value = texture;
             uniforms.uHasMap.value = 1;
+            setPlaying(video);
+            invalidate();
           }
         })
         .catch(reportError);
     } else {
       uniforms.uMap.value = null;
       uniforms.uHasMap.value = 0;
+      invalidate();
     }
     return () => {
       cancelled = true;
+      setPlaying(false);
       // A disposed texture still bound would re-upload its closed bitmap.
       if (loaded && uniforms.uMap.value === loaded) {
         uniforms.uMap.value = null;
         uniforms.uHasMap.value = 0;
+        invalidate();
       }
       loaded?.dispose();
     };
@@ -73,7 +82,8 @@ export function useProjectionUniforms(map: BattleMap, fogMode: FogMode): Project
     uniforms,
   ]);
 
-  useEffect(() => {
+  // Both before the first frame, or players would see unknown ground in it.
+  useLayoutEffect(() => {
     if (image) {
       uniforms.uWorldToUv.value.copy(worldToUvMatrix(grid, image));
     }
@@ -84,10 +94,12 @@ export function useProjectionUniforms(map: BattleMap, fogMode: FogMode): Project
     uniforms.uGridOpacity.value = grid.opacity;
     uniforms.uMapSizeFt.value.set(grid.squaresX * grid.feetPerSquare, grid.squaresY * grid.feetPerSquare);
     uniforms.uBaseColor.value.set(terrain.baseColor);
+    invalidate();
   }, [grid, image, terrain.baseColor, uniforms]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     uniforms.uFogMode.value = FOG_MODE_VALUE[fogMode];
+    invalidate();
   }, [fogMode, uniforms]);
 
   return uniforms;

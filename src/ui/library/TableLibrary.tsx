@@ -9,11 +9,12 @@ import { useAppStore } from '@/state/appStore';
 import { addLog } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
 import { appendToJournal } from '@/state/journalRecorder';
-import { useLibraryStore } from '@/state/libraryStore';
+import { packName, useLibraryStore } from '@/state/libraryStore';
 import { rollTable } from '@/state/randomTables';
 import { NameDialog } from '../campaign/campaignUi';
 import { TextField, useDraft } from '../components/fields';
-import { Button, confirmDialog, EmptyState, Icon } from '../kit';
+import { Button, EmptyState, Icon } from '../kit';
+import { RemoveButton } from './libraryActions';
 import { activateOnKey } from './listRow';
 import { OriginBadge } from './OriginBadge';
 import { serialQueue } from './serialQueue';
@@ -183,31 +184,13 @@ function RollPanel({ table }: { table: RandomTable }) {
 
 /** Random tables: list, roll, edit the entries as text. */
 export function TableLibrary() {
-  const repository = useAppStore((s) => s.repository);
-  const reportError = useAppStore((s) => s.reportError);
   const listing = useLibraryStore((s) => s.listings.table);
-  const refresh = useLibraryStore((s) => s.refresh);
+  const packs = useLibraryStore((s) => s.packs);
   const selectedId = useTableUi((s) => s.selectedId);
   const [text, setText] = useState('');
   const selected = listing.entries.find((e) => e.ref.id === selectedId);
   const needle = text.toLowerCase();
   const entries = listing.entries.filter((e) => e.doc.name.toLowerCase().includes(needle));
-
-  const remove = async ({ ref, doc, overrides }: Entry) => {
-    const copy = overrides.length > 0;
-    const ok = await confirmDialog({
-      title: copy ? 'Revert table' : 'Delete table',
-      message: copy
-        ? `Your copy of "${doc.name}" is deleted and the pack's version comes back.`
-        : `"${doc.name}" is deleted.`,
-      confirmLabel: copy ? 'Revert' : 'Delete',
-      danger: true,
-    });
-    if (ok) {
-      await repository.remove('table', ref.id);
-      await refresh('table');
-    }
-  };
 
   return (
     <div className="compendium-split">
@@ -253,17 +236,12 @@ export function TableLibrary() {
             <div className="row">
               <strong>{selected.doc.name}</strong>
               <div className="spacer" />
-              {selected.pack === MY_CONTENT && (
-                <Button
-                  icon={selected.overrides.length > 0 ? 'undo' : 'trash'}
-                  label={selected.overrides.length > 0 ? 'Revert' : 'Delete'}
-                  variant="danger"
-                  onClick={() => remove(selected).catch(reportError)}
-                />
-              )}
+              <RemoveButton kind="table" entry={selected} />
             </div>
             {selected.pack !== MY_CONTENT && (
-              <p className="hint-bar">From pack &quot;{selected.pack}&quot;: changes create your copy.</p>
+              <p className="hint-bar">
+                From pack &quot;{packName(packs, selected.pack)}&quot;: changes create your copy.
+              </p>
             )}
             <RollPanel table={selected.doc} />
             <TableEditor entry={selected} />

@@ -1,8 +1,9 @@
 import { Line } from '@react-three/drei';
 import { useMemo } from 'react';
-import { DoubleSide, MeshBasicMaterial, type WebGLProgramParametersWithUniforms } from 'three';
+import { DoubleSide, MeshBasicMaterial } from 'three';
 import type { Region, RegionKind } from '@/core/model';
 import type { HeightField } from '@/core/terrain/heightfield';
+import { hideUnexplored } from '../materials/playerFog';
 import type { ProjectionUniforms } from '../materials/projectedMaterial';
 import { useMapRender, type HitTag } from '../mapRenderContext';
 import { addCloudUvs, CloudDrift, cloudTexture } from '../markers/cloudTexture';
@@ -27,19 +28,6 @@ const PLAYER_VISIBLE: Record<RegionKind, boolean> = {
   sound: false,
 };
 
-// Players must not learn about regions in cells they have never seen.
-const FOG_DISCARD = /* glsl */ `
-if (uFogMode > 1.5 && texture2D(uFog, vRegionWorld.xz / uMapSizeFt).r < 0.25) discard;
-#include <opaque_fragment>
-`;
-
-const FRAGMENT_DECL = /* glsl */ `
-varying vec3 vRegionWorld;
-uniform sampler2D uFog;
-uniform float uFogMode;
-uniform vec2 uMapSizeFt;
-`;
-
 /** `cloud`: fog banks show as billows, denser than the flat tint of the other kinds. */
 function createRegionMaterial(uniforms: ProjectionUniforms, color: string, cloud: boolean): MeshBasicMaterial {
   const material = new MeshBasicMaterial({
@@ -50,23 +38,8 @@ function createRegionMaterial(uniforms: ProjectionUniforms, color: string, cloud
     depthWrite: false,
     side: DoubleSide,
   });
-  material.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
-    Object.assign(shader.uniforms, {
-      uFog: uniforms.uFog,
-      uFogMode: uniforms.uFogMode,
-      uMapSizeFt: uniforms.uMapSizeFt,
-    });
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vRegionWorld;')
-      .replace(
-        '#include <project_vertex>',
-        '#include <project_vertex>\nvRegionWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;',
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>${FRAGMENT_DECL}`)
-      .replace('#include <opaque_fragment>', FOG_DISCARD);
-  };
-  material.customProgramCacheKey = () => 'region-fog-v1';
+  // Players must not learn about regions in cells they have never seen.
+  hideUnexplored(material, uniforms);
   return material;
 }
 

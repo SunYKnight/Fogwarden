@@ -1,26 +1,26 @@
 import { useEffect, useState } from 'react';
-import type { Encounter } from '@/core/model';
 import { useFogViewStore } from '@/render/fog/fogViewStore';
 import { useAppStore } from '@/state/appStore';
 import { currentCombatant } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
 import { SessionGuide } from '../home/SessionGuide';
 import { Button, EmptyState, openContextMenu, PageHeader, useShortcuts } from '../kit';
-import { isLayerOpen } from '../kit/layers';
 import { AddCombatantsDialog } from './AddCombatants';
 import { ChangeMapDialog } from './ChangeMapDialog';
-import { changeHpOfAll, removeFromMap, stepTurn } from './combatantCommands';
+import { removeFromMap, stepTurn } from './combatantCommands';
 import { COMBAT_PHASES, useCombatPhase, type CombatPhase } from './combatPhase';
 import { ConcentrationDialog } from './ConcentrationDialog';
 import { CreatureDock } from './CreatureDock';
 import { DifficultyBadge } from './EncounterDifficulty';
-import { activeGroup, cancelInteraction, chooseTool, useEncounterUi, type HpChange } from './encounterUiStore';
+import { useEncounterFields } from './encounterFields';
+import { cancelInteraction, chooseTool, useEncounterUi } from './encounterUiStore';
 import { EndCombatDialog } from './EndCombatDialog';
 import { HpPromptDialog } from './HpPromptDialog';
 import { InitiativeStrip } from './InitiativeStrip';
 import { Inspector } from './Inspector';
 import { PlayViewport } from './PlayViewport';
 import { reloadActiveEncounter, useEncounterLoadFailure } from './useActiveEncounter';
+import { useQuickHp } from './useQuickHp';
 import { setViewAs, viewingAs } from './viewAs';
 
 function historyStep(direction: 'undo' | 'redo'): void {
@@ -77,55 +77,6 @@ function usePlayShortcuts(): void {
   ]);
 }
 
-/** Digits typed for the selected creature or group; a few suffice for any hit point amount. */
-const QUICK_DIGITS = /^[0-9]$/;
-const QUICK_MAX_LENGTH = 4;
-const TEXT_FIELDS = 'input, textarea, select';
-
-/**
- * Typed damage: with a creature (or a Shift+click group) selected, digits collect an amount; Enter or -
- * damages, + heals, Backspace corrects and Esc drops it. Listening in the capture phase puts it ahead of the
- * page shortcuts, so Backspace and Esc act on the amount while one is typed.
- */
-function useQuickHp(): void {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const { quickAmount, groupIds } = useEncounterUi.getState();
-      const { selectedCombatantId } = useEncounterStore.getState();
-      const group = activeGroup(groupIds, selectedCombatantId);
-      const ids = group.length > 0 ? [...group] : selectedCombatantId ? [selectedCombatantId] : [];
-      const { target } = event;
-      const typing = target instanceof HTMLElement && (target.isContentEditable || target.matches(TEXT_FIELDS));
-      const modified = event.ctrlKey || event.metaKey || event.altKey;
-      const free = ids.length > 0 && !typing && !modified && !isLayerOpen();
-      const pending = free && quickAmount !== '';
-      let next: string | null = null;
-      let change: HpChange | null = null;
-      if (free && QUICK_DIGITS.test(event.key) && quickAmount.length < QUICK_MAX_LENGTH) {
-        next = quickAmount + event.key;
-      } else if (pending && event.key === 'Backspace') {
-        next = quickAmount.slice(0, -1);
-      } else if (pending && event.key === 'Escape') {
-        next = '';
-      } else if (pending && (event.key === 'Enter' || event.key === '-')) {
-        change = 'damage';
-        next = '';
-      } else if (pending && event.key === '+') {
-        change = 'heal';
-        next = '';
-      }
-      if (next !== null) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        if (change && Number(quickAmount) > 0) changeHpOfAll(ids, change, Number(quickAmount));
-        useEncounterUi.setState({ quickAmount: next });
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, []);
-}
-
 /** Where the fight stands: set up, combat or wrap up, the current one marked. */
 function CombatStepper({ step }: { step: CombatPhase }) {
   return (
@@ -139,72 +90,80 @@ function CombatStepper({ step }: { step: CombatPhase }) {
   );
 }
 
-function PlayHeader({ encounter, campaignName }: { encounter: Encounter; campaignName: string }) {
+function PlayHeader({ campaignName }: { campaignName: string }) {
+  const encounter = useEncounterFields('name', 'campaignId', 'map', 'combatants', 'round', 'turnIndex');
   const dirty = useEncounterStore((s) => s.revision !== s.savedRevision);
   const canUndo = useEncounterStore((s) => s.canUndo);
   const canRedo = useEncounterStore((s) => s.canRedo);
-  const current = currentCombatant(encounter);
-  const started = encounter.round > 0;
-  const step = useCombatPhase(encounter);
-  const turn = current ? `Round ${encounter.round} · ${current.name}` : 'Combat not started';
+  const round = encounter?.round ?? 0;
+  const step = useCombatPhase(round);
+  const current = encounter && currentCombatant(encounter);
+  const turn = current ? `Round ${round} · ${current.name}` : 'Combat not started';
   return (
-    <PageHeader
-      crumbs={[
-        { label: 'Campaigns', route: { page: 'campaigns', campaignId: null } },
-        { label: campaignName, route: { page: 'campaigns', campaignId: encounter.campaignId } },
-        { label: encounter.name },
-      ]}
-      status={`${turn} · ${dirty ? 'Saving…' : 'Saved'}`}
-    >
-      <CombatStepper step={step} />
-      <DifficultyBadge
-        combatants={encounter.combatants}
-        onClick={() => {
-          useEncounterStore.getState().select(null);
-          useEncounterUi.setState({ inspectorTab: 'encounter' });
-        }}
-      />
-      {started && (
-        <Button icon="check" label="End combat…" onClick={() => useEncounterUi.setState({ endCombatOpen: true })} />
-      )}
-      <Button
-        icon="undo"
-        label="Undo"
-        iconOnly
-        shortcut="Ctrl+Z"
-        disabled={!canUndo}
-        onClick={() => historyStep('undo')}
-      />
-      <Button
-        icon="redo"
-        label="Redo"
-        iconOnly
-        shortcut="Ctrl+Y"
-        disabled={!canRedo}
-        onClick={() => historyStep('redo')}
-      />
-      <Button
-        icon="more"
-        label="More encounter actions"
-        iconOnly
-        variant="ghost"
-        onClick={(e) => {
-          const box = e.currentTarget.getBoundingClientRect();
-          openContextMenu(box.left, box.bottom + 4, [
-            {
-              label: encounter.map ? 'Change map…' : 'Choose map…',
-              icon: 'map',
-              run: () => useEncounterUi.setState({ mapDialogOpen: true }),
-            },
-          ]);
-        }}
-      />
-    </PageHeader>
+    encounter && (
+      <PageHeader
+        crumbs={[
+          { label: 'Campaigns', route: { page: 'campaigns', campaignId: null } },
+          { label: campaignName, route: { page: 'campaigns', campaignId: encounter.campaignId } },
+          { label: encounter.name },
+        ]}
+        status={`${turn} · ${dirty ? 'Saving…' : 'Saved'}`}
+      >
+        <CombatStepper step={step} />
+        <DifficultyBadge
+          combatants={encounter.combatants}
+          onClick={() => {
+            useEncounterStore.getState().select(null);
+            useEncounterUi.setState({ inspectorTab: 'encounter' });
+          }}
+        />
+        {round > 0 && (
+          <Button icon="check" label="End combat…" onClick={() => useEncounterUi.setState({ endCombatOpen: true })} />
+        )}
+        <Button
+          icon="undo"
+          label="Undo"
+          iconOnly
+          shortcut="Ctrl+Z"
+          disabled={!canUndo}
+          onClick={() => historyStep('undo')}
+        />
+        <Button
+          icon="redo"
+          label="Redo"
+          iconOnly
+          shortcut="Ctrl+Y"
+          disabled={!canRedo}
+          onClick={() => historyStep('redo')}
+        />
+        <Button
+          icon="more"
+          label="More encounter actions"
+          iconOnly
+          variant="ghost"
+          onClick={(e) => {
+            const box = e.currentTarget.getBoundingClientRect();
+            openContextMenu(box.left, box.bottom + 4, [
+              {
+                label: encounter.map ? 'Change map…' : 'Choose map…',
+                icon: 'map',
+                run: () => useEncounterUi.setState({ mapDialogOpen: true }),
+              },
+            ]);
+          }}
+        />
+      </PageHeader>
+    )
   );
 }
 
-function PlayLayout({ campaignName }: { campaignName: string }) {
+/** The guide compares everything the DM does, the log too, so it follows the whole encounter by itself. */
+function RunningGuide() {
   const encounter = useEncounterStore((s) => s.encounter);
+  return encounter && <SessionGuide encounter={encounter} />;
+}
+
+function PlayLayout({ campaignName }: { campaignName: string }) {
   const map = useEncounterStore((s) => s.map);
   const terrain = useEncounterStore((s) => s.terrain);
   const addDialogOpen = useEncounterUi((s) => s.addDialogOpen);
@@ -213,41 +172,39 @@ function PlayLayout({ campaignName }: { campaignName: string }) {
   usePlayShortcuts();
   useQuickHp();
   return (
-    encounter && (
-      <div className="page-frame">
-        <PlayHeader encounter={encounter} campaignName={campaignName} />
-        <div className="play-body">
-          <InitiativeStrip encounter={encounter} />
-          {map && terrain ? (
-            <PlayViewport map={map} terrain={terrain} />
-          ) : (
-            <div className="play-viewport waiting" data-guide="map">
-              <EmptyState
-                icon="map"
-                title="No map for this encounter."
-                action={
-                  <Button
-                    icon="map"
-                    label="Choose map…"
-                    onClick={() => useEncounterUi.setState({ mapDialogOpen: true })}
-                  />
-                }
-              >
-                The initiative tracker works without one.
-              </EmptyState>
-            </div>
-          )}
-          <Inspector encounter={encounter} hasMap={map !== null} />
-          <CreatureDock encounter={encounter} hasMap={map !== null} />
-        </div>
-        {addDialogOpen && <AddCombatantsDialog />}
-        <HpPromptDialog />
-        {endCombatOpen && <EndCombatDialog encounter={encounter} />}
-        {mapDialogOpen && <ChangeMapDialog />}
-        <ConcentrationDialog />
-        <SessionGuide encounter={encounter} />
+    <div className="page-frame">
+      <PlayHeader campaignName={campaignName} />
+      <div className="play-body">
+        <InitiativeStrip />
+        {map && terrain ? (
+          <PlayViewport map={map} terrain={terrain} />
+        ) : (
+          <div className="play-viewport waiting" data-guide="map">
+            <EmptyState
+              icon="map"
+              title="No map for this encounter."
+              action={
+                <Button
+                  icon="map"
+                  label="Choose map…"
+                  onClick={() => useEncounterUi.setState({ mapDialogOpen: true })}
+                />
+              }
+            >
+              The initiative tracker works without one.
+            </EmptyState>
+          </div>
+        )}
+        <Inspector hasMap={map !== null} />
+        <CreatureDock hasMap={map !== null} />
       </div>
-    )
+      {addDialogOpen && <AddCombatantsDialog />}
+      <HpPromptDialog />
+      {endCombatOpen && <EndCombatDialog />}
+      {mapDialogOpen && <ChangeMapDialog />}
+      <ConcentrationDialog />
+      <RunningGuide />
+    </div>
   );
 }
 

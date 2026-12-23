@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { isPlant } from '@/core/import/damCatalog';
 import {
+  assetRefSchema,
   CAMPAIGN_SCHEMA_VERSION,
   CHARACTER_SHEET_SCHEMA_VERSION,
   CREATURE_SCHEMA_VERSION,
@@ -67,7 +69,13 @@ const MIGRATIONS: Record<SchemaName, (Migration | typeof LAYOUT)[]> = {
     LAYOUT,
   ],
   'character-sheet': [],
-  'player-sheet': [],
+  'player-sheet': [
+    // v2: being stable is a state of its own.
+    (doc) => {
+      const { session } = z.looseObject({ session: z.looseObject({ deathSaves: fields }).nullish() }).parse(doc);
+      return session ? { ...doc, session: { ...session, deathSaves: withStableState(session.deathSaves) } } : doc;
+    },
+  ],
   'player-pending': [
     // v2: players' own conditions and concentration wait in the same queue.
     (doc) => doc,
@@ -82,6 +90,15 @@ const MIGRATIONS: Record<SchemaName, (Migration | typeof LAYOUT)[]> = {
         .looseObject({ regions: fieldList })
         .parse(doc)
         .regions.map((region) => ({ ...region, sound: null })),
+    }),
+    // v4: props with these switches on hide what is behind them and stop the
+    // players' moves; the box around a tree's crown should do neither.
+    (doc) => ({
+      ...doc,
+      props: z
+        .looseObject({ props: z.array(z.looseObject({ name: z.string(), asset: assetRefSchema })) })
+        .parse(doc)
+        .props.map((p) => (isPlant(p.name, p.asset.path) ? { ...p, occludesSight: false, blocksMovement: false } : p)),
     }),
   ],
   marker: [],
@@ -127,6 +144,14 @@ const MIGRATIONS: Record<SchemaName, (Migration | typeof LAYOUT)[]> = {
     (doc) => ({ ...doc, chat: [] }),
     // v9: players rolling their own initiative; nobody was asked before.
     (doc) => ({ ...doc, initiativeAsked: [] }),
+    // v10: being stable is a state of its own.
+    (doc) => ({
+      ...doc,
+      combatants: z
+        .looseObject({ combatants: z.array(z.looseObject({ deathSaves: fields })) })
+        .parse(doc)
+        .combatants.map((c) => ({ ...c, deathSaves: withStableState(c.deathSaves) })),
+    }),
   ],
   settings: [
     // v2: the never-used lastCampaignId became lastEncounter.
@@ -172,8 +197,22 @@ const MIGRATIONS: Record<SchemaName, (Migration | typeof LAYOUT)[]> = {
     (doc) => ({ ...doc, dmRemote: defaultDmRemote() }),
     // v15: what player screens show of enemies; real names, no health.
     (doc) => ({ ...doc, playerPrivacy: defaultPlayerPrivacy() }),
+    // v16: secrets live outside the data folder; `Repository.loadSettings`
+    // takes them from an older file before it comes here.
+    (doc) => {
+      const { remote, playerLinks } = z.looseObject({ remote: fields, playerLinks: fields }).parse(doc);
+      const { dmKey: _dmKey, ...relay } = remote;
+      const { secret: _secret, ...links } = playerLinks;
+      return { ...doc, remote: relay, playerLinks: links };
+    },
   ],
 };
+
+/** Three successes stood for stable, whatever failures were left beside them; three failures are dead. */
+function withStableState(saves: Record<string, unknown>): Record<string, unknown> {
+  const stable = saves.successes === 3 && saves.failures !== 3;
+  return stable ? { successes: 0, failures: 0, stable } : { ...saves, stable };
+}
 
 function exploredPerCharacter(doc: Record<string, unknown>): Record<string, unknown> {
   const { fog: fogField, combatants } = z

@@ -1,5 +1,5 @@
-import type { SyncPayload } from '@/sync/protocol';
 import { Button, Term } from '../../kit';
+import type { PlayerSend } from '../playerSend';
 import { usePlayerStore } from '../playerStore';
 
 /**
@@ -7,7 +7,7 @@ import { usePlayerStore } from '../playerStore';
  * character's Dexterity and answers like any roll. The answer stays as "You rolled 14" until the fight starts.
  * Renders nothing otherwise.
  */
-export function InitiativePrompt({ send }: { send: (payload: SyncPayload) => void }) {
+export function InitiativePrompt({ send }: { send: PlayerSend }) {
   const ask = usePlayerStore((s) => s.encounter?.askInitiative === true);
   const id = usePlayerStore((s) => s.encounter?.sheet?.id ?? null);
   const encounterId = usePlayerStore((s) => s.encounter?.encounterId ?? null);

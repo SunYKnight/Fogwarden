@@ -112,7 +112,7 @@ export const characterSheetSchema = z.object({
 });
 export type CharacterSheet = z.infer<typeof characterSheetSchema>;
 
-export const PLAYER_SHEET_SCHEMA_VERSION = 1;
+export const PLAYER_SHEET_SCHEMA_VERSION = 2;
 
 /** An item of the sheet's inventory as its player changed it; `name` ties it to the item it was made for. */
 export const playerItemSchema = z.object({

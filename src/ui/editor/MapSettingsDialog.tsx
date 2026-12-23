@@ -54,6 +54,9 @@ function BattlemapFields() {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const size = isVideoFile(file.name) ? await videoSize(file) : imageSize(bytes);
     const asset = await repository.importMapAsset(current.id, file.name, bytes);
+    if (useEditorStore.getState().map?.id !== current.id) {
+      throw new Error('Another map was opened while the battlemap was copied; replace it again');
+    }
     edit('Replace battlemap', (d) => {
       const scale = d.image ? size.widthPx / d.image.widthPx : 1;
       d.grid.pxPerSquare *= scale;

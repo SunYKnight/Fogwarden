@@ -122,12 +122,45 @@ describe('migrateDataRoot', () => {
     expect(files.has('library/maps/m2/terrain.png')).toBe(false);
     // Old pictures stay while any document still needs the old layout.
     expect(files.has(ORC_ASSET.path)).toBe(true);
-    expect(files.has('library/portraits.json')).toBe(true);
+    // The goblin's entry of the picture index is applied and gone.
+    expect(files.has('library/portraits.json')).toBe(false);
 
     repository.layoutProblems = problems;
     expect((await repository.list('creature')).problems.map((p) => p.path)).toContain('library/creatures/imp.json');
     const mapProblems = (await repository.list('map')).problems.map((p) => p.path);
     expect(mapProblems).toContain('library/maps/m2/map.json');
+  });
+
+  it('applies the old picture index once, so pictures set since stay while a problem is left', async () => {
+    const { storage } = oldDataRoot();
+    const files = storage.files.data;
+    files.set('library/maps/m2/map.json', json({ schema: 'map', version: 1 }));
+    const gif: AssetRef = { area: 'data', path: 'library/creatures/assets/imp.gif' };
+    files.set(gif.path, new Uint8Array([9]));
+    const index = { imp: { image: gif, token: null }, 'srd-goblin': { image: GOBLIN_ASSET, token: null } };
+    const portraits = json({ schema: 'portraits', version: 1, portraits: index });
+    files.set('library/portraits.json', portraits);
+    const repository = new Repository(storage);
+    expect((await migrateDataRoot(repository)).length).toBeGreaterThan(0);
+    expect(
+      Object.keys(
+        (
+          JSON.parse(files.get('library/portraits.json') as string) as typeof index & {
+            portraits: object;
+          }
+        ).portraits,
+      ),
+    ).toEqual(['imp']);
+
+    const own = new Uint8Array([7]);
+    await repository.importCreaturePicture('srd-goblin', 'image', 'new.png', own);
+    await repository.importCreaturePicture('srd-goblin', 'token', 'token.png', own);
+    await migrateDataRoot(repository);
+    // An index an earlier version applied but could not remove.
+    files.set('library/portraits.json', portraits);
+    await migrateDataRoot(repository);
+    expect(files.get('library/creatures/srd-goblin.png')).toEqual(own);
+    expect(files.get('library/creatures/srd-goblin.token.png')).toEqual(own);
   });
 
   it('redoes a map and campaign conversion cut short before the old JSON was replaced', async () => {

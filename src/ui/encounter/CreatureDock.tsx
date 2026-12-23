@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import type { Combatant, CreatureAction, Encounter } from '@/core/model';
+import type { AreaMarker, Combatant, CreatureAction, Encounter } from '@/core/model';
 import { standingIn } from '@/core/rules/areaEffects';
 import { difficultSquares, NO_SQUARES, type MoveCost } from '@/core/rules/movement';
 import { SIDE_COLORS } from '@/render/tokens/tokenMaterials';
@@ -13,8 +13,12 @@ import { changeHp, changeHpOfAll, clickCombatant } from './combatantCommands';
 import { useCreature, useHeldPackOf } from './creatureLookup';
 import { ActionsTab, EffectsTab, NotesTab, StatsTab, TokenTab } from './DockTabs';
 import { activeGroup, startTargeting, useEncounterUi, type DockTab, type HpChange } from './encounterUiStore';
+import { useEncounterFields } from './encounterFields';
 import { HpBar } from './HpBar';
 import { UnplacedChip } from './UnplacedChip';
+
+/** What the dock shows of the encounter besides the creature itself. */
+type DockEncounter = Pick<Encounter, 'combatants' | 'round' | 'turnIndex' | 'turnStart' | 'markers'>;
 
 /** Whole positive number typed into an amount field, else null. */
 function amountOf(text: string): number | null {
@@ -46,9 +50,8 @@ function ConditionChips({ c }: { c: Combatant }) {
  * Rules of the ground the creature stands on (placed areas and map regions), each explained on hover. Shown
  * only while there is something to say, so the dock keeps its height elsewhere.
  */
-function StandingChips({ c, encounter }: { c: Combatant; encounter: Encounter }) {
+function StandingChips({ c, markers }: { c: Combatant; markers: AreaMarker[] }) {
   const map = useEncounterStore((s) => s.map);
-  const { markers } = encounter;
   const standing = useMemo(
     () => (map ? standingIn({ position: c.position, size: c.size }, map, markers) : []),
     [map, markers, c.position, c.size],
@@ -101,7 +104,7 @@ function HpReadout({ c }: { c: Combatant }) {
  * The attack `c` rolled against its picked target: the sentence, a reach or range warning, the target to
  * inspect and its damage ready to apply (the DM may change the amount, e.g. for a resistance).
  */
-function AttackOutcome({ c, encounter }: { c: Combatant; encounter: Encounter }) {
+function AttackOutcome({ c, combatants }: { c: Combatant; combatants: Combatant[] }) {
   const result = useEncounterUi((s) => (s.attackResult?.attackerId === c.id ? s.attackResult : null));
   const [amount, setAmount] = useState('');
   const [amountFor, setAmountFor] = useState<typeof result>(null);
@@ -110,9 +113,15 @@ function AttackOutcome({ c, encounter }: { c: Combatant; encounter: Encounter })
     setAmountFor(result);
     setAmount(result && result.damage > 0 ? String(result.damage) : '');
   }
-  const target = result && encounter.combatants.find((t) => t.id === result.targetId);
+  const target = result && combatants.find((t) => t.id === result.targetId);
   const value = amountOf(amount);
   const dismiss = () => useEncounterUi.setState({ attackResult: null });
+  const apply = () => {
+    if (target && value !== null) {
+      changeHp(target.id, 'damage', value, result.outcome === 'critical');
+      dismiss();
+    }
+  };
   return (
     result &&
     target && (
@@ -143,10 +152,7 @@ function AttackOutcome({ c, encounter }: { c: Combatant; encounter: Encounter })
               className="grow"
               onChange={(e) => setAmount(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && value !== null) {
-                  changeHp(target.id, 'damage', value);
-                  dismiss();
-                }
+                if (e.key === 'Enter') apply();
               }}
             />
             <Button
@@ -154,10 +160,7 @@ function AttackOutcome({ c, encounter }: { c: Combatant; encounter: Encounter })
               label={`Apply ${value ?? ''} damage`}
               variant="danger"
               disabled={value === null}
-              onClick={() => {
-                if (value !== null) changeHp(target.id, 'damage', value);
-                dismiss();
-              }}
+              onClick={apply}
             />
           </div>
         )}
@@ -168,7 +171,7 @@ function AttackOutcome({ c, encounter }: { c: Combatant; encounter: Encounter })
 
 interface SummaryProps {
   c: Combatant;
-  encounter: Encounter;
+  encounter: DockEncounter;
   /** Movement spent since its turn began; null when it isn't its turn. */
   moved: MoveCost | null;
   walk: number | undefined;
@@ -215,7 +218,7 @@ function CreatureSummary({ c, encounter, moved, walk }: SummaryProps) {
         )}
       </div>
       <HpBar hp={c.hp} />
-      <AttackOutcome c={c} encounter={encounter} />
+      <AttackOutcome c={c} combatants={encounter.combatants} />
       <div className="row">
         <input
           type="number"
@@ -241,7 +244,7 @@ function CreatureSummary({ c, encounter, moved, walk }: SummaryProps) {
         <Button label="Temp" disabled={value === null} onClick={() => apply('temp')} />
       </div>
       <ConditionChips c={c} />
-      <StandingChips c={c} encounter={encounter} />
+      <StandingChips c={c} markers={encounter.markers} />
     </div>
   );
 }
@@ -259,7 +262,7 @@ function useAttackLine(c: Combatant, isCurrent: boolean, started: boolean): stri
 
 interface CreatureViewProps {
   c: Combatant;
-  encounter: Encounter;
+  encounter: DockEncounter;
   hasMap: boolean;
   isCurrent: boolean;
 }
@@ -388,11 +391,11 @@ function QuickAmount({ names }: { names: string }) {
 }
 
 /** One line before anything is selected, so the map keeps the height: set-up hints and the unplaced tray. */
-function IdleDock({ encounter, hasMap }: { encounter: Encounter; hasMap: boolean }) {
+function IdleDock({ empty, round, hasMap }: { empty: boolean; round: number; hasMap: boolean }) {
   let hint = 'Select a creature on the map or in the initiative list to see it here.';
-  if (encounter.combatants.length === 0) {
+  if (empty) {
     hint = 'Add creatures and player characters to start.';
-  } else if (encounter.round === 0) {
+  } else if (round === 0) {
     const start = 'roll initiative and start combat in the initiative list.';
     hint = hasMap ? `Place the tokens, then ${start}` : `To begin, ${start}`;
   }
@@ -400,7 +403,7 @@ function IdleDock({ encounter, hasMap }: { encounter: Encounter; hasMap: boolean
     <section className="creature-dock idle" aria-label="Creature" data-guide="creature-dock">
       <div className="dock-bar">
         <span className="muted">{hint}</span>
-        {encounter.round === 0 && hasMap && <UnplacedChip />}
+        {round === 0 && hasMap && <UnplacedChip />}
       </div>
     </section>
   );
@@ -411,18 +414,20 @@ function IdleDock({ encounter, hasMap }: { encounter: Encounter; hasMap: boolean
  * conditions on the left and its actions, effects, token, stats and notes as tabs; a Shift+click group gets
  * the group bar instead. Nothing to show: one line of hints.
  */
-export function CreatureDock({ encounter, hasMap }: { encounter: Encounter; hasMap: boolean }) {
+export function CreatureDock({ hasMap }: { hasMap: boolean }) {
+  const encounter = useEncounterFields('combatants', 'round', 'turnIndex', 'turnStart', 'markers');
   const selectedId = useEncounterStore((s) => s.selectedCombatantId);
   const collapsed = useEncounterUi((s) => s.dockCollapsed);
   const groupIds = useEncounterUi((s) => s.groupIds);
-  const current = currentCombatant(encounter);
-  const shown = encounter.combatants.find((c) => c.id === selectedId) ?? current;
+  const combatants = encounter?.combatants ?? [];
+  const current = encounter && currentCombatant(encounter);
+  const shown = combatants.find((c) => c.id === selectedId) ?? current;
   const group = activeGroup(groupIds, selectedId);
-  const members = encounter.combatants.filter((c) => group.includes(c.id));
-  const selected = encounter.combatants.find((c) => c.id === selectedId);
+  const members = combatants.filter((c) => group.includes(c.id));
+  const selected = combatants.find((c) => c.id === selectedId);
   const quickNames = members.length > 1 ? `${members.length} selected` : (selected?.name ?? '');
   // Keyed: an amount typed for one creature never carries over to the next.
-  let body = shown && (
+  let body = shown && encounter && (
     <CreatureView key={shown.id} c={shown} encounter={encounter} hasMap={hasMap} isCurrent={shown.id === current?.id} />
   );
   if (collapsed) {
@@ -455,6 +460,6 @@ export function CreatureDock({ encounter, hasMap }: { encounter: Encounter; hasM
       />
     </section>
   ) : (
-    <IdleDock encounter={encounter} hasMap={hasMap} />
+    <IdleDock empty={combatants.length === 0} round={encounter?.round ?? 0} hasMap={hasMap} />
   );
 }

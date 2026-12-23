@@ -2,14 +2,16 @@ use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
+use crate::grants::Grants;
 use crate::history;
+use crate::secrets;
 
 const BOOTSTRAP_FILE: &str = "bootstrap.json";
 const PATH_HEADER: &str = "x-storage-path";
@@ -80,6 +82,11 @@ struct Bootstrap {
 
 pub struct StorageState {
     data_root: Mutex<PathBuf>,
+    /// Data roots of this session the app left; a failed switch returns to one without a pick.
+    left_roots: Mutex<Vec<PathBuf>>,
+    /// True while the desktop changes the data folder: remote DMs get no file access. Each of their requests reads
+    /// it until its file work is done, so pausing waits for the running ones.
+    remote_pause: Arc<RwLock<bool>>,
     content_root: PathBuf,
     bootstrap_path: PathBuf,
 }
@@ -94,6 +101,19 @@ impl StorageState {
                 .clone()),
             Area::Content => Ok(self.content_root.clone()),
         }
+    }
+
+    pub(crate) fn remote_pause(&self) -> Arc<RwLock<bool>> {
+        self.remote_pause.clone()
+    }
+
+    pub(crate) fn pause_remote(&self, paused: bool) {
+        *self.remote_pause.write().unwrap_or_else(PoisonError::into_inner) = paused;
+    }
+
+    fn left(&self, root: &Path) -> Result<bool, StorageError> {
+        let left = self.left_roots.lock().map_err(|e| StorageError(e.to_string()))?;
+        Ok(left.iter().any(|old| old == root))
     }
 
     fn roots(&self) -> Result<Roots, StorageError> {
@@ -161,6 +181,8 @@ pub fn init(app: &AppHandle) -> Result<(), StorageError> {
     app.asset_protocol_scope().allow_directory(&content_root, true)?;
     app.manage(StorageState {
         data_root: Mutex::new(data_root),
+        left_roots: Mutex::default(),
+        remote_pause: Arc::default(),
         content_root,
         bootstrap_path,
     });
@@ -182,7 +204,7 @@ pub(crate) fn resolve(root: &Path, relative: &str) -> Result<PathBuf, StorageErr
 // Temp file + rename keeps the old file intact if the app dies mid-write;
 // the flush before the rename keeps a power loss from leaving an empty file.
 // Commands run concurrently, so every write gets its own temp file.
-pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+fn replace_file(target: &Path, bytes: &[u8], options: &fs::OpenOptions) -> Result<(), StorageError> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -193,7 +215,7 @@ pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), StorageErr
     let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     tmp_name.push(format!(".{}-{unique}.tmp", std::process::id()));
     let tmp = target.with_file_name(tmp_name);
-    let written = fs::File::create(&tmp).and_then(|mut file| {
+    let written = options.open(&tmp).and_then(|mut file| {
         file.write_all(bytes)?;
         file.sync_all()
     });
@@ -202,6 +224,26 @@ pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), StorageErr
         fs::remove_file(&tmp)?;
     }
     Ok(renamed?)
+}
+
+pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+    replace_file(target, bytes, fs::OpenOptions::new().write(true).create(true).truncate(true))
+}
+
+/// `write_atomic` for a file only the user's own account may read. On Windows the user profile it lies in does that.
+pub(crate) fn write_private(target: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    replace_file(target, bytes, &options)
+}
+
+/// `path` with links, letter case and Windows short names resolved; parts that do not exist yet stay as given.
+pub(crate) fn real_path(path: &Path) -> Result<PathBuf, StorageError> {
+    let existing = path.ancestors().find(|p| p.exists()).unwrap_or(path);
+    let missing = path.strip_prefix(existing).map_err(|e| StorageError(e.to_string()))?;
+    Ok(fs::canonicalize(existing)?.join(missing))
 }
 
 /// A data area path the app may write or remove: anything but the version history.
@@ -216,8 +258,9 @@ fn resolve_writable(root: &Path, relative: &str) -> Result<PathBuf, StorageError
 /// Every write into the data area: keeps the replaced version in the history, then writes atomically.
 pub(crate) fn write_data(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), StorageError> {
     let target = resolve_writable(root, relative)?;
-    history::keep(root, Path::new(relative), Some(bytes), &history::today())?;
-    write_atomic(&target, bytes)
+    let bytes = secrets::without_secrets(Path::new(relative), bytes)?;
+    history::keep(root, Path::new(relative), Some(&bytes), &history::today())?;
+    write_atomic(&target, &bytes)
 }
 
 fn percent_decode(value: &str) -> Result<String, StorageError> {
@@ -243,28 +286,37 @@ pub fn storage_roots(state: State<'_, StorageState>) -> Result<Roots, StorageErr
 }
 
 // Assets of the new root must load at once; the bootstrap file keeps the
-// choice across restarts. A relative path would depend on the working
-// directory the app was started from.
+// choice across restarts.
 fn switch_data_root(app: &AppHandle, state: &StorageState, root: PathBuf) -> Result<Roots, StorageError> {
-    if root.is_absolute() {
-        fs::create_dir_all(&root)?;
-        app.asset_protocol_scope().allow_directory(&root, true)?;
-        let bootstrap = serde_json::to_string_pretty(&Bootstrap { data_root: root.clone() })?;
-        write_atomic(&state.bootstrap_path, bootstrap.as_bytes())?;
-        *state.data_root.lock().map_err(|e| StorageError(e.to_string()))? = root;
-        state.roots()
-    } else {
-        Err(StorageError(format!("choose an absolute folder path: {}", root.display())))
-    }
+    fs::create_dir_all(&root)?;
+    app.asset_protocol_scope().allow_directory(&root, true)?;
+    let bootstrap = serde_json::to_string_pretty(&Bootstrap { data_root: root.clone() })?;
+    write_atomic(&state.bootstrap_path, bootstrap.as_bytes())?;
+    let left = std::mem::replace(&mut *state.data_root.lock().map_err(|e| StorageError(e.to_string()))?, root);
+    state.left_roots.lock().map_err(|e| StorageError(e.to_string()))?.push(left);
+    state.roots()
 }
 
+/// Keeps remote DMs off the data folder while the desktop saves, copies and switches it.
+#[tauri::command(async)]
+pub fn storage_pause_remote(state: State<'_, StorageState>, paused: bool) {
+    state.pause_remote(paused);
+}
+
+/// Makes the folder the user picked, or one the app left this session (absolute path), the data root.
 #[tauri::command(async)]
 pub fn storage_set_data_root(
     app: AppHandle,
     state: State<'_, StorageState>,
+    grants: State<'_, Grants>,
     path: String,
 ) -> Result<Roots, StorageError> {
-    switch_data_root(&app, &state, PathBuf::from(path))
+    let root = PathBuf::from(&path);
+    if !state.left(&root)? {
+        grants.check(&path)?;
+        secrets::check_data_root(&app, &root)?;
+    }
+    switch_data_root(&app, &state, root)
 }
 
 #[cfg(target_os = "windows")]
@@ -393,14 +445,17 @@ fn export_target(path: &str, protected: &[PathBuf]) -> Result<PathBuf, StorageEr
 
 /// Writes a raw body to a file the user picked in a save dialog (absolute path in the header).
 #[tauri::command(async)]
-pub fn storage_write_file_bytes(state: State<'_, StorageState>, request: Request<'_>) -> Result<(), StorageError> {
+pub fn storage_write_file_bytes(
+    state: State<'_, StorageState>,
+    grants: State<'_, Grants>,
+    request: Request<'_>,
+) -> Result<(), StorageError> {
+    let path = header_path(&request)?;
+    grants.check(&path)?;
     let mut protected = system_dirs();
     protected.push(state.root(Area::Data)?);
     protected.push(state.root(Area::Content)?);
-    write_atomic(
-        &export_target(&header_path(&request)?, &protected)?,
-        raw_body(&request)?,
-    )
+    write_atomic(&export_target(&path, &protected)?, raw_body(&request)?)
 }
 
 fn list_dir(dir: &Path) -> Result<Vec<Entry>, StorageError> {
@@ -435,18 +490,18 @@ pub fn storage_list(state: State<'_, StorageState>, area: Area, path: String) ->
 
 /// Entries of a folder the user picked in a native dialog (absolute path).
 #[tauri::command(async)]
-pub fn storage_list_folder(path: String) -> Result<Vec<Entry>, StorageError> {
-    let dir = PathBuf::from(&path);
-    if dir.is_absolute() && dir.is_dir() {
+pub fn storage_list_folder(grants: State<'_, Grants>, path: String) -> Result<Vec<Entry>, StorageError> {
+    let dir = grants.check(&path)?;
+    if dir.is_dir() {
         list_dir(&dir)
     } else {
         Err(StorageError(format!("not a folder: {path}")))
     }
 }
 
-/// Copies the file `from`, an absolute path, to `to` inside `root`.
+/// Copies the file `from` to `to` inside `root`.
 fn import_file(root: &Path, from: &Path, to: &str) -> Result<(), StorageError> {
-    if from.is_absolute() && from.is_file() {
+    if from.is_file() {
         write_data(root, to, &fs::read(from)?)
     } else {
         Err(StorageError(format!("not a file: {}", from.display())))
@@ -455,14 +510,19 @@ fn import_file(root: &Path, from: &Path, to: &str) -> Result<(), StorageError> {
 
 /// Copies a file the user picked (absolute path) into the data area.
 #[tauri::command(async)]
-pub fn storage_import_file(state: State<'_, StorageState>, from: String, to: String) -> Result<(), StorageError> {
-    import_file(&state.root(Area::Data)?, Path::new(&from), &to)
+pub fn storage_import_file(
+    state: State<'_, StorageState>,
+    grants: State<'_, Grants>,
+    from: String,
+    to: String,
+) -> Result<(), StorageError> {
+    import_file(&state.root(Area::Data)?, &grants.check(&from)?, &to)
 }
 
 /// A file the user picked (absolute path).
-fn picked_file(path: &str) -> Result<PathBuf, StorageError> {
-    let file = PathBuf::from(path);
-    if file.is_absolute() && file.is_file() {
+fn picked_file(grants: &Grants, path: &str) -> Result<PathBuf, StorageError> {
+    let file = grants.check(path)?;
+    if file.is_file() {
         Ok(file)
     } else {
         Err(StorageError(format!("not a file: {path}")))
@@ -471,21 +531,20 @@ fn picked_file(path: &str) -> Result<PathBuf, StorageError> {
 
 /// Text of a file the user picked (absolute path).
 #[tauri::command(async)]
-pub fn storage_read_file_text(path: String) -> Result<String, StorageError> {
-    Ok(fs::read_to_string(picked_file(&path)?)?)
+pub fn storage_read_file_text(grants: State<'_, Grants>, path: String) -> Result<String, StorageError> {
+    Ok(fs::read_to_string(picked_file(&grants, &path)?)?)
 }
 
 /// Whether the absolute path `path` names an existing file, for finding other programs' data.
 #[tauri::command(async)]
-pub fn storage_is_file(path: String) -> bool {
-    let file = PathBuf::from(&path);
-    file.is_absolute() && file.is_file()
+pub fn storage_is_file(grants: State<'_, Grants>, path: String) -> Result<bool, StorageError> {
+    Ok(grants.check(&path)?.is_file())
 }
 
 /// Bytes of a file the user picked (absolute path), as a raw response.
 #[tauri::command(async)]
-pub fn storage_read_file_bytes(path: String) -> Result<Response, StorageError> {
-    Ok(Response::new(fs::read(picked_file(&path)?)?))
+pub fn storage_read_file_bytes(grants: State<'_, Grants>, path: String) -> Result<Response, StorageError> {
+    Ok(Response::new(fs::read(picked_file(&grants, &path)?)?))
 }
 
 pub(crate) fn exists(root: &Path, relative: &str) -> Result<bool, StorageError> {
@@ -503,7 +562,7 @@ pub(crate) fn remove_data(root: &Path, relative: &str) -> Result<(), StorageErro
     if target == root {
         Err(StorageError("refusing to remove the data root".into()))
     } else if target.exists() {
-        history::keep_removed(root, Path::new(relative), &history::today())?;
+        history::keep_removed(root, Path::new(relative), &history::removal_folder())?;
         if target.is_dir() {
             fs::remove_dir_all(&target)?;
         } else {
@@ -597,9 +656,11 @@ fn copy_data_root(from: &Path, to: &Path) -> Result<(), StorageError> {
 pub fn storage_copy_data_root(
     app: AppHandle,
     state: State<'_, StorageState>,
+    grants: State<'_, Grants>,
     path: String,
 ) -> Result<Roots, StorageError> {
-    let target = PathBuf::from(path);
+    let target = grants.check(&path)?;
+    secrets::check_data_root(&app, &target)?;
     copy_data_root(&state.root(Area::Data)?, &target)?;
     switch_data_root(&app, &state, target)
 }
@@ -634,6 +695,26 @@ mod tests {
         assert_eq!(names, ["library", "settings.json"]);
         assert!(write_data(&root, "History/x.json", b"{}").is_err());
         assert!(resolve_writable(&root, "./history").is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn removing_a_document_edited_the_same_day_keeps_its_last_content() {
+        let dir = test_dir("removal");
+        let root = dir.join("root");
+        let map = "library/maps/m1/map.json";
+        for content in ["empty", "a day of work"] {
+            write_data(&root, map, content.as_bytes()).unwrap();
+        }
+        write_data(&root, map, b"finished").unwrap();
+        remove_data(&root, "library/maps/m1").unwrap();
+        let kept: Vec<_> = fs::read_dir(root.join(history::HISTORY_DIR))
+            .unwrap()
+            .filter_map(|item| fs::read(item.unwrap().path().join(map)).ok())
+            .collect();
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains(&b"empty".to_vec()));
+        assert!(kept.contains(&b"finished".to_vec()));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -706,7 +787,6 @@ mod tests {
         let root = dir.join("root");
         import_file(&root, &picked.join("goblin.jpg"), "library/creatures/assets/g.jpg").unwrap();
         assert_eq!(fs::read(root.join("library/creatures/assets/g.jpg")).unwrap(), b"JPG");
-        assert!(import_file(&root, Path::new("goblin.jpg"), "x.jpg").is_err());
         assert!(import_file(&root, &picked, "x.jpg").is_err());
         assert!(import_file(&root, &picked.join("goblin.jpg"), "../escape.jpg").is_err());
         assert!(!dir.join("escape.jpg").exists());

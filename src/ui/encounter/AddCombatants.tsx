@@ -38,7 +38,7 @@ interface BatchRow {
 function FromLibrary() {
   // Player characters have their own tab; here they would list as "CR 0".
   const entries = useLibraryStore((s) => s.listings.creature.listed).filter((e) => e.doc.kind !== 'player');
-  const combatants = useEncounterStore((s) => s.encounter)?.combatants ?? [];
+  const combatants = useEncounterStore((s) => s.encounter?.combatants) ?? [];
   const update = useEncounterStore((s) => s.update);
   const reportError = useAppStore((s) => s.reportError);
   const notify = useAppStore((s) => s.notify);
@@ -221,7 +221,7 @@ function PlayerCharacterForm() {
 /** Player characters of the library (Aurora imports, own ones) to pick, or one typed in by hand. */
 function PlayerCharacters() {
   const all = useLibraryStore((s) => s.listings.creature.listed);
-  const combatants = useEncounterStore((s) => s.encounter)?.combatants ?? [];
+  const combatants = useEncounterStore((s) => s.encounter?.combatants) ?? [];
   const update = useEncounterStore((s) => s.update);
   const notify = useAppStore((s) => s.notify);
   const [pickedId, setPickedId] = useState<string | null>(null);
@@ -301,7 +301,7 @@ function AddParty() {
   const notify = useAppStore((s) => s.notify);
   const update = useEncounterStore((s) => s.update);
   const campaignId = useEncounterStore((s) => s.encounter?.campaignId);
-  const combatants = useEncounterStore((s) => s.encounter)?.combatants ?? [];
+  const combatants = useEncounterStore((s) => s.encounter?.combatants) ?? [];
   const entries = useLibraryStore((s) => s.listings.creature.entries);
   const [party, setParty] = useState<PartyMember[] | null>(null);
 

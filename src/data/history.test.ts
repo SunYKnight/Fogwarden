@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { historyDocumentName, historyDocuments, isHistoryPath, restorePlan, type HistoryListing } from './history';
+import {
+  documentOf,
+  historyDocumentName,
+  historyDocuments,
+  historyFolderTime,
+  isHistoryPath,
+  restorePlan,
+  type HistoryListing,
+} from './history';
 import { MemoryStorage } from './memoryStorage';
 
 const file = (path: string) => ({ path, bytes: 10 });
@@ -40,6 +48,30 @@ describe('history documents', () => {
     expect(restorePlan(listing, '2026-10-11 14-03-05 before restore', map.key)).toEqual([
       { folder: '2026-10-11 14-03-05 before restore', path: 'library/maps/cave/terrain.png' },
     ]);
+  });
+
+  it('restores the content a document had when it was deleted, not the morning version', () => {
+    const removal = '2026-10-12 18-30-00 before removal';
+    const map = file('library/maps/cave/map.json');
+    const deleted: HistoryListing = {
+      bytes: 20,
+      folders: [
+        { name: '2026-10-12', files: [map] },
+        { name: removal, files: [map] },
+      ],
+    };
+    const key = documentOf(map.path).key;
+    expect(restorePlan(deleted, removal, key)).toEqual([{ folder: removal, path: map.path }]);
+    expect(historyFolderTime(removal)).toEqual({ day: '2026-10-12', action: { cause: 'removal', time: '18:30:00' } });
+    expect(() => historyFolderTime('2026-10-12 later')).toThrow(/Not a history folder/);
+  });
+
+  it('counts the stat block, sheet, Aurora build and pictures of a character as one document', () => {
+    const files = ['.txt', '.sheet.json', '.dnd5e', '.png', '.token.webp', '.json'].map((f) =>
+      documentOf(`library/creatures/thorin${f}`),
+    );
+    expect(new Set(files.map((d) => d.key))).toEqual(new Set(['creature:library/creatures/thorin.txt']));
+    expect(files.every((d) => d.kind === 'creature' && d.id === 'thorin')).toBe(true);
   });
 
   it('names a document as it was then, else as it is now', async () => {

@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { create } from 'zustand';
 import { errorMessage } from '@/core/errors';
 import type { AssetRef } from '@/core/model';
+import { watchDataFiles } from '@/data/tauriStorage';
 import { fetchRelaySession, pushRelayLinks, relayBaseUrl, RelayTransport, RelayUploader } from '@/sync/relayClient';
 import { linkTable, uploadViews, useViewLinksStore } from '@/sync/views';
 import { useAppStore } from './appStore';
@@ -81,6 +82,8 @@ export const useRelayStore = create<RelayState>((set, get) => {
               }
             }),
             transport.watchStatus(({ players }) => set({ players })),
+            // Replaced pictures keep their path.
+            watchDataFiles((path) => uploader.forget(path)),
             useViewLinksStore.subscribe((state, previous) => {
               const changed = state.tokens !== previous.tokens || state.linked !== previous.linked;
               if (changed || state.features !== previous.features) pushLinks();

@@ -8,12 +8,15 @@ import {
   concentrationDc,
   describeXp,
   effectExpiry,
+  leaveCombat,
+  removeFromFight,
   rollAreaSaves,
   rollDeathSave,
+  setCondition,
   settleHpChange,
   stabilize,
 } from './combatRules';
-import { createPc } from './encounterActions';
+import { applyDamage, createPc } from './encounterActions';
 
 /** Rng whose d20 rolls come out as `naturals` (d6 rolls scale the same way). */
 function dice(...values: number[]): () => number {
@@ -32,6 +35,8 @@ function fight(...names: string[]): Encounter {
 }
 
 const byName = (e: Encounter, name: string) => e.combatants.find((c) => c.name === name)!;
+/** Hit points before a change that left `c` as it is now. */
+const hpOf = (c: Combatant, current: number) => ({ ...c.hp, current });
 const noCreature = () => null;
 const texts = (e: Encounter) => e.log.map((l) => l.text);
 
@@ -113,12 +118,62 @@ describe('concentration', () => {
     const ann = byName(e, 'Ann');
     ann.concentrating = true;
     ann.hp.current = 8;
-    expect(settleHpChange(e, ann, 20, 12)).toBe(10);
-    expect(settleHpChange(e, ann, 8, 0)).toBeNull();
+    expect(settleHpChange(e, ann, hpOf(ann, 20), 12)).toBe(10);
+    expect(settleHpChange(e, ann, hpOf(ann, 8), 0)).toBeNull();
     ann.hp.current = 0;
-    expect(settleHpChange(e, ann, 8, 30)).toBeNull();
+    expect(settleHpChange(e, ann, hpOf(ann, 8), 30)).toBeNull();
     expect(ann.concentrating).toBe(false);
     expect(texts(e)).toContain('Ann loses concentration (0 HP)');
+  });
+});
+
+describe('incapacitating conditions', () => {
+  it('end concentration, set by hand or by a timed effect; others leave it', () => {
+    const e = fight('Ann', 'Bo');
+    const [ann, bo] = e.combatants as [Combatant, Combatant];
+    ann.concentrating = true;
+    bo.concentrating = true;
+    setCondition(e, ann, 'prone', true);
+    addEffect(e, bo, 'Web', 'restrained', null);
+    expect([ann.concentrating, bo.concentrating]).toEqual([true, true]);
+    setCondition(e, ann, 'unconscious', true);
+    addEffect(e, bo, 'Hold Person', 'paralyzed', null);
+    expect([ann.concentrating, bo.concentrating]).toEqual([false, false]);
+    expect(texts(e)).toEqual(
+      expect.arrayContaining(['Ann loses concentration (unconscious)', 'Bo loses concentration (paralyzed)']),
+    );
+  });
+});
+
+describe('End combat', () => {
+  /** Rounds of the next fight an effect or area lives through, starting with round 1. */
+  function roundsInNextFight(e: Encounter, alive: () => boolean): number {
+    advanceTurn(e, noCreature);
+    while (alive()) advanceTurn(e, noCreature);
+    return e.round - 1;
+  }
+
+  it('keeps the rounds a timed effect has left', () => {
+    const e = fight('Ann', 'Bo');
+    while (e.round < 6) advanceTurn(e, noCreature);
+    const ann = byName(e, 'Ann');
+    addEffect(e, ann, 'Bless', null, effectExpiry(e, ann.id, { kind: 'rounds', rounds: 4 }));
+    while (e.round < 8) advanceTurn(e, noCreature);
+    leaveCombat(e);
+    expect(e.round).toBe(0);
+    expect(roundsInNextFight(e, () => ann.effects.length > 0)).toBe(2);
+  });
+
+  it('ends "until the end of X\'s next turn" with X\'s first turn of the next fight', () => {
+    const e = fight('Ann', 'Bo');
+    while (e.round < 3) advanceTurn(e, noCreature);
+    const [ann, bo] = e.combatants as [Combatant, Combatant];
+    addEffect(e, bo, 'Marked', null, effectExpiry(e, bo.id, { kind: 'turn', of: ann.id, at: 'end' }));
+    leaveCombat(e);
+    advanceTurn(e, noCreature);
+    expect(bo.effects).toHaveLength(1);
+    advanceTurn(e, noCreature);
+    expect(bo.effects).toEqual([]);
   });
 });
 
@@ -166,6 +221,44 @@ describe('monster resources at the start of a turn', () => {
   });
 });
 
+describe('removing the combatant whose turn it is', () => {
+  function lair() {
+    const creature = createCreature('Dragon');
+    creature.actions = [{ name: 'Fire Breath (Recharge 5-6)', description: '', attack: null }];
+    creature.legendaryActions = [{ name: 'Tail', description: '', cost: 1 }];
+    const e = createEncounter('Lair', 'c1', null);
+    e.combatants = [combatant('Goblin', 22, 'enemy'), combatant('Dragon', 15, 'enemy'), combatant('Ann', 10)];
+    const red = byName(e, 'Dragon');
+    red.resources.legendaryUsed = 2;
+    red.resources.recharging = ['Fire Breath'];
+    const creatureOf = (c: Combatant) => (c.id === red.id ? creature : null);
+    advanceTurn(e, creatureOf);
+    return { e, red, creatureOf };
+  }
+
+  it('starts the turn of the next one with all its upkeep, once', () => {
+    const { e, red, creatureOf } = lair();
+    const goblin = byName(e, 'Goblin');
+    const ann = byName(e, 'Ann');
+    addEffect(e, ann, 'Shaken', null, effectExpiry(e, ann.id, { kind: 'turn', of: red.id, at: 'start' }));
+    addEffect(e, ann, 'Dazed', null, { round: 1, turnOf: goblin.id, at: 'end' });
+    expect(removeFromFight(e, goblin.id, creatureOf, dice(20))).toEqual(['Dragon']);
+    expect(red.resources).toMatchObject({ legendaryUsed: 0, recharging: [] });
+    expect(ann.effects).toEqual([]);
+    expect(texts(e).filter((t) => t === 'Round 1: Dragon')).toHaveLength(1);
+    advanceTurn(e, creatureOf);
+    expect(texts(e).at(-1)).toBe('Round 1: Ann');
+  });
+
+  it('leaves the running turn alone when someone else goes', () => {
+    const { e, red, creatureOf } = lair();
+    const lines = e.log.length;
+    expect(removeFromFight(e, byName(e, 'Ann').id, creatureOf)).toBeNull();
+    expect(red.resources.legendaryUsed).toBe(2);
+    expect(e.log).toHaveLength(lines);
+  });
+});
+
 describe('death saves', () => {
   function dying() {
     const e = fight('Ann');
@@ -179,14 +272,14 @@ describe('death saves', () => {
     rollDeathSave(e, ann, dice(10));
     rollDeathSave(e, ann, dice(15));
     rollDeathSave(e, ann, dice(19));
-    expect(ann.deathSaves).toEqual({ successes: 3, failures: 0 });
+    expect(ann.deathSaves).toEqual({ successes: 0, failures: 0, stable: true });
     expect(texts(e).at(-1)).toBe('Ann death save: 19, success (3/3), stable');
   });
 
   it('counts a natural 1 as two failures and logs the death on the third', () => {
     const { e, ann } = dying();
     rollDeathSave(e, ann, dice(1));
-    expect(ann.deathSaves).toEqual({ successes: 0, failures: 2 });
+    expect(ann.deathSaves).toEqual({ successes: 0, failures: 2, stable: false });
     rollDeathSave(e, ann, dice(9));
     expect(ann.deathSaves.failures).toBe(3);
     expect(e.log.at(-1)).toMatchObject({ kind: 'death', text: 'Ann dies (3 failed death saves)' });
@@ -197,17 +290,58 @@ describe('death saves', () => {
     rollDeathSave(e, ann, dice(5));
     rollDeathSave(e, ann, dice(20));
     expect(ann.hp.current).toBe(1);
-    expect(ann.deathSaves).toEqual({ successes: 0, failures: 0 });
+    expect(ann.deathSaves).toEqual({ successes: 0, failures: 0, stable: false });
   });
 
   it('fails a save on damage at 0 HP, ends stability, and starts fresh after healing', () => {
     const { e, ann } = dying();
     stabilize(e, ann);
-    settleHpChange(e, ann, 0, 4);
-    expect(ann.deathSaves).toEqual({ successes: 0, failures: 1 });
+    settleHpChange(e, ann, hpOf(ann, 0), 4);
+    expect(ann.deathSaves).toEqual({ successes: 0, failures: 1, stable: false });
+    stabilize(e, ann);
     ann.hp.current = 5;
-    settleHpChange(e, ann, 0, 0);
-    expect(ann.deathSaves).toEqual({ successes: 0, failures: 0 });
+    settleHpChange(e, ann, hpOf(ann, 0), 0);
+    expect(ann.deathSaves).toEqual({ successes: 0, failures: 0, stable: false });
+  });
+});
+
+describe('damage to a character at or below 0 HP', () => {
+  function hit(current: number, damage: number, critical = false, temp = 0) {
+    const e = fight('Ann');
+    const ann = byName(e, 'Ann');
+    const before = { current, max: 20, temp };
+    ann.hp = applyDamage(before, damage);
+    settleHpChange(e, ann, before, damage, critical);
+    return { e, ann };
+  }
+
+  it('forgets the failures from before it was stable', () => {
+    const e = fight('Ann');
+    const ann = byName(e, 'Ann');
+    ann.hp.current = 0;
+    rollDeathSave(e, ann, dice(1));
+    stabilize(e, ann);
+    expect(ann.deathSaves).toEqual({ successes: 0, failures: 0, stable: true });
+    settleHpChange(e, ann, hpOf(ann, 0), 1);
+    expect(ann.deathSaves).toEqual({ successes: 0, failures: 1, stable: false });
+  });
+
+  it('fails two death saves on a critical hit', () => {
+    expect(hit(0, 5).ann.deathSaves.failures).toBe(1);
+    expect(hit(0, 5, true).ann.deathSaves.failures).toBe(2);
+    // Dropping to 0 fails none yet, critical or not.
+    expect(hit(5, 8, true).ann.deathSaves.failures).toBe(0);
+  });
+
+  it('kills when at least the maximum is left beyond 0 HP', () => {
+    expect(hit(0, 19).ann.deathSaves.failures).toBe(1);
+    const down = hit(0, 20);
+    expect(down.ann.deathSaves.failures).toBe(3);
+    expect(down.e.log.at(-1)).toMatchObject({ kind: 'death' });
+    expect(hit(5, 24).ann.deathSaves.failures).toBe(0);
+    expect(hit(5, 25).ann.deathSaves.failures).toBe(3);
+    // Temporary hit points take their share first.
+    expect(hit(5, 25, false, 3).ann.deathSaves.failures).toBe(0);
   });
 });
 
@@ -258,7 +392,7 @@ describe('experience', () => {
     goblins[0]!.hp.current = 0;
     goblins[1]!.hp.current = 0;
     e.combatants.push(...goblins);
-    const award = combatXp(e, (c) => (c.side === 'enemy' ? 50 : 0));
+    const award = combatXp(e.combatants, (c) => (c.side === 'enemy' ? 50 : 0));
     expect(award).toEqual({
       total: 100,
       defeated: ['Goblin 1', 'Goblin 2'],

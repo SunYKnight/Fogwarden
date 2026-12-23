@@ -29,22 +29,30 @@ async function readSoundFile(repository: Repository, area: StorageArea, dir: str
   return file;
 }
 
+/** The user's own `sounds.json` as it is now, for an edit; fails while it cannot be read. */
+export function loadMySounds(repository: Repository): Promise<SoundLibraryFile> {
+  return readSoundFile(repository, 'data', USER_SOUNDS_DIR);
+}
+
 /**
- * Moods and sound board of the `sounds` folders of My content and every enabled pack, plus the user's own
- * file for edits; pack entries are locked.
+ * Moods and sound board of the `sounds` folders of My content and every enabled pack; pack entries are locked.
+ * A folder whose `sounds.json` cannot be read is left out and reported in `problems`.
  */
-export async function loadSounds(repository: Repository): Promise<{ library: SoundLibrary; mine: SoundLibraryFile }> {
-  const librarySources = await repository.librarySources();
-  const sources: SoundSource[] = await Promise.all(
-    librarySources.map(async ({ pack, area, root }) => ({
-      area,
-      dir: `${root}/${SOUNDS_DIR}`,
-      locked: pack !== MY_CONTENT,
-      file: await readSoundFile(repository, area, `${root}/${SOUNDS_DIR}`),
-    })),
+export async function loadSounds(repository: Repository): Promise<{ library: SoundLibrary; problems: DataError[] }> {
+  const problems: DataError[] = [];
+  const sources = await Promise.all(
+    (await repository.librarySources()).map(async ({ pack, area, root }): Promise<SoundSource[]> => {
+      const dir = `${root}/${SOUNDS_DIR}`;
+      const found: SoundSource[] = [];
+      try {
+        found.push({ area, dir, locked: pack !== MY_CONTENT, file: await readSoundFile(repository, area, dir) });
+      } catch (error) {
+        problems.push(error instanceof DataError ? error : new DataError(errorMessage(error), area, dir));
+      }
+      return found;
+    }),
   );
-  const mine = sources.find((s) => s.area === 'data' && s.dir === USER_SOUNDS_DIR)?.file ?? emptySoundLibrary();
-  return { library: mergeSoundLibraries(sources), mine };
+  return { library: mergeSoundLibraries(sources.flat()), problems };
 }
 
 /** Writes the user's `sounds.json`, pretty-printed for hand edits. */

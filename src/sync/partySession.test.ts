@@ -6,6 +6,7 @@ import { useAppStore } from '@/state/appStore';
 import { addParty, createPc, hitDiceAfterLongRest } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
 import { useLibraryStore } from '@/state/libraryStore';
+import { flushPendingWrites } from '@/state/pendingWrites';
 import {
   changedSessions,
   longRestParty,
@@ -68,7 +69,12 @@ describe('party session state', () => {
     });
 
     useEncounterStore.getState().open(createEncounter('Lair', campaign.id, null), null);
-    const session = { hp: 8, tempHp: 2, slotsUsed: { '1': 3 }, deathSaves: { successes: 0, failures: 0 } };
+    const session = {
+      hp: 8,
+      tempHp: 2,
+      slotsUsed: { '1': 3 },
+      deathSaves: { successes: 0, failures: 0, stable: false },
+    };
     const sessions = await partySessions(campaign.id, ['thorin']);
     expect(sessions).toEqual({ thorin: session });
     expect((await useAppStore.getState().repository.loadPlayerSheet(campaign.id, 'thorin')).session).toEqual(session);
@@ -94,9 +100,26 @@ describe('party session state', () => {
     expect((await readPlayerSheet(campaign.id, 'thorin')).session?.hp).toBe(9);
   });
 
+  it('keeps a session state that could not be written until it can be', async () => {
+    const encounter = createEncounter('Ambush', campaign.id, null);
+    addParty(encounter, [{ member, creature }]);
+    useEncounterStore.getState().open(encounter, null);
+    useEncounterStore.getState().update((d) => void (d.combatants[0]!.hp.current = 9));
+    const write = vi.spyOn(storage, 'writeText').mockRejectedValueOnce(new Error('disk full'));
+    await expect(flushPendingWrites()).rejects.toThrow('disk full');
+    write.mockRestore();
+    await flushPendingWrites();
+    expect((await useAppStore.getState().repository.loadPlayerSheet(campaign.id, 'thorin')).session?.hp).toBe(9);
+  });
+
   it('restores the party on a long rest, in the files and the open encounter', async () => {
     const { repository } = useAppStore.getState();
-    const session = { hp: 0, tempHp: 4, slotsUsed: { '1': 4 }, deathSaves: { successes: 1, failures: 2 } };
+    const session = {
+      hp: 0,
+      tempHp: 4,
+      slotsUsed: { '1': 4 },
+      deathSaves: { successes: 1, failures: 2, stable: false },
+    };
     await storePlayerSheet(campaign.id, 'thorin', { ...emptyPlayerSheet(), hitDiceUsed: 5, session });
     const encounter = createEncounter('Camp', campaign.id, null);
     addParty(encounter, [{ member, creature, session }]);
@@ -106,7 +129,7 @@ describe('party session state', () => {
     expect(combatant('thorin')).toMatchObject({
       hp: { current: 20, max: 20, temp: 0 },
       resources: { slotsUsed: {} },
-      deathSaves: { successes: 0, failures: 0 },
+      deathSaves: { successes: 0, failures: 0, stable: false },
     });
     // Level 6 gets 3 of its hit dice back.
     expect(await repository.loadPlayerSheet(campaign.id, 'thorin')).toMatchObject({ hitDiceUsed: 2, session: null });

@@ -69,7 +69,9 @@ export function sessionSummary(creature: Creature, overlay: PlayerSheetOverlay):
   return [
     `HP ${hp}/${max}${temp}`,
     ...slots,
-    ...(saves ? [`Death saves ${saves.successes}/${saves.failures} (successes/failures)`] : []),
+    ...(saves
+      ? [saves.stable ? 'Stable' : `Death saves ${saves.successes}/${saves.failures} (successes/failures)`]
+      : []),
     ...(creature.level !== null ? [`Hit dice used ${overlay.hitDiceUsed}/${creature.level}`] : []),
   ].join(' · ');
 }

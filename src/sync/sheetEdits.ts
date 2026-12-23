@@ -13,7 +13,7 @@ import {
 import { sheetFromCreature } from '@/core/rules/characterSheet';
 import { creatureResources } from '@/core/rules/resources';
 import { useAppStore } from '@/state/appStore';
-import { setCondition, settleHpChange } from '@/state/combatRules';
+import { deathSavesOf, setCondition, settleHpChange } from '@/state/combatRules';
 import { addLog } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
 import { useLibraryStore } from '@/state/libraryStore';
@@ -41,7 +41,10 @@ export interface SheetEditContext {
   overlay: PlayerSheetOverlay | null;
 }
 
-export type SheetEditCheck = { combatant: Combatant; text: string; before: string } | { refused: string };
+/** `later`: the edit itself is fine, only something it needs is not there now, e.g. the sheet still loads. */
+type Refusal = { refused: string; later?: true };
+
+export type SheetEditCheck = { combatant: Combatant; text: string; before: string } | Refusal;
 
 /** A sheet edit or own condition a player asks for, as `sheetEdit` and `selfEffect` requests name it. */
 export interface PlayerChangeRequest {
@@ -74,19 +77,27 @@ export function detailsWithOverlay(details: CharacterDetails, overlay: PlayerShe
 interface FieldCheck {
   before: unknown;
   after: unknown;
-  refused: string | null;
+  /** Text for a value that is not valid; `Refusal` for one that cannot be checked now. */
+  refused: string | Refusal | null;
   /** E.g. "HP 12 → 7". */
   change: string;
 }
 
+const LOADING: Refusal = { refused: 'the sheet is still loading', later: true };
+
+/** Why the library creature is not at hand though the character names one; null when nothing is missing. */
+function creatureRefusal(ctx: SheetEditContext, c: Combatant): Refusal | null {
+  return c.creature && !ctx.creature ? { refused: 'the character is not in the library right now', later: true } : null;
+}
+
 /** Why inventory and coins cannot change now; null when they can. */
-function inventoryRefusal(ctx: SheetEditContext): string | null {
+function inventoryRefusal(ctx: SheetEditContext, c: Combatant): string | Refusal | null {
   return !ctx.features.sheets
-    ? 'players do not see their full sheet'
+    ? { refused: 'players do not see their full sheet', later: true }
     : !ctx.sheet
-      ? 'the character has no library sheet'
+      ? (creatureRefusal(ctx, c) ?? 'the character has no library sheet')
       : !ctx.overlay
-        ? 'the sheet is still loading'
+        ? LOADING
         : null;
 }
 
@@ -120,7 +131,7 @@ function checkField(ctx: SheetEditContext, c: Combatant, edit: PlayerChange): Fi
         after: edit.value,
         refused:
           max === undefined
-            ? `the character has no level ${level} slots`
+            ? (creatureRefusal(ctx, c) ?? `the character has no level ${level} slots`)
             : edit.value > max
               ? `only ${max} level ${level} slots`
               : null,
@@ -134,7 +145,7 @@ function checkField(ctx: SheetEditContext, c: Combatant, edit: PlayerChange): Fi
         before: used,
         after: edit.value,
         refused: !ctx.overlay
-          ? 'the sheet is still loading'
+          ? LOADING
           : c.level === null
             ? 'the character level is unknown'
             : edit.value > c.level
@@ -145,10 +156,15 @@ function checkField(ctx: SheetEditContext, c: Combatant, edit: PlayerChange): Fi
       break;
     }
     case 'deathSaves': {
-      const { successes, failures } = c.deathSaves;
+      const { successes, failures, stable } = c.deathSaves;
       check = {
-        before: { successes, failures },
-        after: { successes: edit.successes, failures: edit.failures },
+        // Stable counts too: a queued change must not undo a DM's Stabilize.
+        before: { successes, failures, ...(stable && { stable }) },
+        after: {
+          successes: edit.successes,
+          failures: edit.failures,
+          ...(stable && edit.successes + edit.failures === 0 && { stable }),
+        },
         refused: c.hp.current > 0 ? 'death saves only count at 0 HP' : null,
         change: `death saves ${successes}/${failures} → ${edit.successes}/${edit.failures} (successes/failures)`,
       };
@@ -158,7 +174,7 @@ function checkField(ctx: SheetEditContext, c: Combatant, edit: PlayerChange): Fi
       check = {
         before: item?.quantity,
         after: edit.value,
-        refused: inventoryRefusal(ctx) ?? (item ? null : 'no such item'),
+        refused: inventoryRefusal(ctx, c) ?? (item ? null : 'no such item'),
         change: `${item?.name ?? 'item'} ×${item?.quantity ?? 0} → ×${edit.value}`,
       };
       break;
@@ -166,7 +182,7 @@ function checkField(ctx: SheetEditContext, c: Combatant, edit: PlayerChange): Fi
       check = {
         before: item?.equipped,
         after: edit.value,
-        refused: inventoryRefusal(ctx) ?? (item ? null : 'no such item'),
+        refused: inventoryRefusal(ctx, c) ?? (item ? null : 'no such item'),
         change: `${edit.value ? 'equips' : 'unequips'} ${item?.name ?? 'item'}`,
       };
       break;
@@ -175,7 +191,7 @@ function checkField(ctx: SheetEditContext, c: Combatant, edit: PlayerChange): Fi
       check = {
         before: coins,
         after: edit.value,
-        refused: inventoryRefusal(ctx),
+        refused: inventoryRefusal(ctx, c),
         change: `${edit.coin} ${coins} → ${edit.value}`,
       };
       break;
@@ -212,16 +228,19 @@ function checkField(ctx: SheetEditContext, c: Combatant, edit: PlayerChange): Fi
 export function checkSheetEdit(ctx: SheetEditContext, view: string, request: PlayerChangeRequest): SheetEditCheck {
   const own = ownCharacter(ctx.encounter, view);
   const selfEffect = request.edit.field === 'condition' || request.edit.field === 'concentration';
-  const refusals: [boolean, string][] = [
+  const refusals: [boolean, Refusal][] = [
     [
       changeMode(ctx.features, request.edit) === 'off',
-      selfEffect ? 'players may not set their own conditions' : 'players may not change their sheets',
+      {
+        refused: selfEffect ? 'players may not set their own conditions' : 'players may not change their sheets',
+        later: true,
+      },
     ],
-    [request.combatantId !== view, 'that sheet belongs to another view'],
-    [!own, 'the character is not in this encounter'],
+    [request.combatantId !== view, { refused: 'that sheet belongs to another view' }],
+    [!own, { refused: 'the character is not in this encounter', later: true }],
   ];
   const refused = refusals.find(([fails]) => fails)?.[1];
-  let check: SheetEditCheck = { refused: refused ?? 'the edit is not possible' };
+  let check: SheetEditCheck = refused ?? { refused: 'the edit is not possible' };
   if (refused === undefined && own) {
     const field = checkField(ctx, own, request.edit);
     const before = JSON.stringify(field.before);
@@ -230,7 +249,9 @@ export function checkSheetEdit(ctx: SheetEditContext, view: string, request: Pla
     check =
       fieldRefused === null
         ? { combatant: own, text: `${own.name}: ${field.change}`, before }
-        : { refused: fieldRefused };
+        : typeof fieldRefused === 'string'
+          ? { refused: fieldRefused }
+          : fieldRefused;
   }
   return check;
 }
@@ -289,18 +310,18 @@ function applySheetEdit(
       const c = d.combatants.find((each) => each.id === check.combatant.id)!;
       addLog(d, 'note', log);
       if (edit.field === 'hp') {
-        const before = c.hp.current;
+        const before = { ...c.hp };
         c.hp.current = edit.value;
-        const dc = settleHpChange(d, c, before, Math.max(0, before - edit.value));
+        const dc = settleHpChange(d, c, before, Math.max(0, before.current - edit.value));
         if (dc !== null) owed[c.id] = dc;
       } else if (edit.field === 'tempHp') {
         c.hp.temp = edit.value;
       } else if (edit.field === 'slotsUsed') {
         c.resources.slotsUsed[String(edit.level)] = edit.value;
       } else if (edit.field === 'deathSaves') {
-        c.deathSaves = { successes: edit.successes, failures: edit.failures };
+        c.deathSaves = deathSavesOf(edit.successes, edit.failures);
       } else if (edit.field === 'condition') {
-        setCondition(c, edit.condition, edit.value);
+        setCondition(d, c, edit.condition, edit.value);
       } else if (edit.field === 'concentration') {
         c.concentrating = edit.value;
       }
@@ -343,25 +364,37 @@ export function handleSheetEdit(
   }
 }
 
-/** Applies a queued edit unless it no longer passes or the DM changed the value since the player asked. */
+/**
+ * Applies a queued edit. Throws with the reason when it did not: it stays queued while something it needs is
+ * missing (`later`), and is dropped, with a notice to the player, once it is no longer valid or the DM changed
+ * the value since the player asked.
+ */
 export function acceptSheetEdit(id: string): void {
-  const pending = takeSheetEdit(id);
-  if (pending) {
-    const { view, edit } = pending;
-    const ctx = sheetEditContext(view);
-    const check: SheetEditCheck = ctx
-      ? checkSheetEdit(ctx, view, { combatantId: view, edit })
-      : { refused: 'no encounter is open' };
-    if ('refused' in check) {
-      useAppStore.getState().notify(`A player's change was refused: ${check.refused}`, 'info');
-      sendPlayerNotice(view, `Not changed: ${check.refused}`, edit);
-    } else if (check.before !== pending.before) {
-      sendPlayerNotice(view, `Not changed, the DM changed it meanwhile: ${pending.text}`, edit);
-    } else if (ctx) {
-      applySheetEdit(ctx, view, check, edit);
-      sendPlayerNotice(view, `The DM accepted: ${check.text}`, edit);
-    }
+  const pending = usePlayerDataStore.getState().pending.find((p) => p.id === id);
+  if (!pending) {
+    throw new Error('This change is no longer waiting.');
   }
+  const { view, edit, text } = pending;
+  const ctx = sheetEditContext(view);
+  const check: SheetEditCheck = ctx
+    ? checkSheetEdit(ctx, view, { combatantId: view, edit })
+    : { refused: 'no encounter is open', later: true };
+  if ('refused' in check && check.later) {
+    throw new Error(`Not applied, still waiting: ${check.refused}`);
+  }
+  if ('refused' in check) {
+    takeSheetEdit(id);
+    sendPlayerNotice(view, `Not changed: ${check.refused}`, edit);
+    throw new Error(`Dropped "${text}": ${check.refused}`);
+  }
+  if (check.before !== pending.before) {
+    takeSheetEdit(id);
+    sendPlayerNotice(view, `Not changed, the DM changed it meanwhile: ${text}`, edit);
+    throw new Error(`Dropped "${text}": the value changed since the player asked`);
+  }
+  applySheetEdit(ctx!, view, check, edit);
+  takeSheetEdit(id);
+  sendPlayerNotice(view, `The DM accepted: ${check.text}`, edit);
 }
 
 export function rejectSheetEdit(id: string): void {

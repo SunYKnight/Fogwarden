@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type { MapPoint } from '@/core/model';
 import type { MapPointerEvent } from '@/render/mapRenderContext';
-import { snapTokenPoint } from '@/render/tokens/tokenPlacement';
+import { dragTokenPoint } from '@/render/tokens/tokenPlacement';
 import type { SyncPayload } from '@/sync/protocol';
 import { usePlayerStore } from './playerStore';
 
@@ -44,10 +44,7 @@ export function pointerMoved(x: number, y: number): void {
 function snapDrag(combatantId: string, point: MapPoint, from: MapPoint): MapPoint | null {
   const { map, terrain, encounter } = usePlayerStore.getState();
   const combatant = encounter?.combatants.find((c) => c.id === combatantId);
-  const snapped = combatant && map && terrain && snapTokenPoint(point, combatant.size, map.grid, terrain);
-  return snapped && terrain
-    ? { ...snapped, elevationFt: snapped.elevationFt + from.elevationFt - terrain.sample(from.x, from.y) }
-    : null;
+  return combatant && map && terrain ? dragTokenPoint(from, point, combatant.size, map, terrain) : null;
 }
 
 /** A press starts the ruler, dragging stretches it, and it stays after release until the next press. */

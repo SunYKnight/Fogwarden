@@ -1,8 +1,10 @@
 import { pointInPolygon } from '../geometry/walls';
 import type { Vec2 } from '../model/common';
+import type { CreatureSize } from '../model/creature';
 import type { BattleMap, Grid } from '../model/map';
 import type { AreaMarker } from '../model/marker';
 import type { Settings } from '../model/settings';
+import { footprintCells } from './space';
 import { areaCells, type PlacedArea } from './templates';
 
 /** Grid squares by `squareKey`. */
@@ -55,22 +57,23 @@ export interface MoveCost {
 }
 
 /**
- * Movement spent going straight from the square of `a` to the square of `b`: `gridDistanceFt` by `rule`, with
- * every square of `difficult` entered costing double (PHB: each foot in difficult terrain costs one extra).
- * The start square is left, not entered, so leaving difficult terrain costs nothing extra.
+ * Movement a creature of `size` spends going straight from `a` to `b`: `gridDistanceFt` by `rule`, where a step
+ * that ends with any square of its space on `difficult` costs double (PHB: each foot in difficult terrain costs
+ * one extra). The start is left, not entered, so leaving difficult terrain entirely costs nothing extra.
  */
 export function moveCostFt(
   a: Vec2,
   b: Vec2,
+  size: CreatureSize,
   grid: Grid,
   rule: Settings['diagonalRule'],
   difficult: SquareSet,
 ): MoveCost {
-  const size = grid.feetPerSquare;
-  const col0 = Math.floor(a.x / size);
-  const row0 = Math.floor(a.y / size);
-  const dx = Math.floor(b.x / size) - col0;
-  const dy = Math.floor(b.y / size) - row0;
+  const space = footprintCells(a, size, grid);
+  const { col: col0, row: row0 } = space[0]!;
+  const end = footprintCells(b, size, grid)[0]!;
+  const dx = end.col - col0;
+  const dy = end.row - row0;
   const steps = Math.max(Math.abs(dx), Math.abs(dy));
   let squares = 0;
   let diagonals = 0;
@@ -84,14 +87,17 @@ export function moveCostFt(
     diagonals += nextCol !== col && nextRow !== row ? 1 : 0;
     const second = nextCol !== col && nextRow !== row && diagonals % 2 === 0;
     const base = second && rule === '5-10-5' ? 2 : 1;
-    const onMap = nextCol >= 0 && nextRow >= 0 && nextCol < grid.squaresX && nextRow < grid.squaresY;
-    const hard = onMap && difficult.has(squareKey(nextCol, nextRow, grid));
+    const hard = space.some((s) => {
+      const c = s.col + nextCol - col0;
+      const r = s.row + nextRow - row0;
+      return c >= 0 && r >= 0 && c < grid.squaresX && r < grid.squaresY && difficult.has(squareKey(c, r, grid));
+    });
     squares += hard ? base * 2 : base;
     slowed = slowed || hard;
     col = nextCol;
     row = nextRow;
   }
-  return { feet: squares * size, difficult: slowed };
+  return { feet: squares * grid.feetPerSquare, difficult: slowed };
 }
 
 /** `30 ft`, with `· difficult terrain` when the way led through some. */

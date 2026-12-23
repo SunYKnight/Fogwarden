@@ -2,6 +2,7 @@ import { useFrame } from '@react-three/fiber';
 import { useRef } from 'react';
 import type { Mesh, MeshBasicMaterial } from 'three';
 import { usePingStore, type Ping } from '@/state/pingStore';
+import { useAnimation } from '../animation';
 import { useMapRender } from '../mapRenderContext';
 import { TextLabel } from '../TextLabel';
 import { noRaycast } from '../structures/hooks';
@@ -13,6 +14,7 @@ const LIFT_FT = 0.5;
 function PingRing({ ping, reachFt }: { ping: Ping; reachFt: number }) {
   const ring = useRef<Mesh>(null);
   const material = useRef<MeshBasicMaterial>(null);
+  useAnimation(true);
   useFrame(() => {
     const t = ((performance.now() - ping.startedAt) % PULSE_MS) / PULSE_MS;
     ring.current?.scale.setScalar(1 + t * (reachFt - 1));

@@ -187,4 +187,66 @@ describe('RelayUploader against the relay', () => {
     await new RelayUploader(base, DM_KEY, readAsset).uploadBundle(readFile);
     expect(puts(fetchSpy)).toEqual([]);
   });
+
+  const picture = (name: string): AssetRef => ({ area: 'data', path: `maps/${name}.png` });
+
+  it('uploads the readable assets, then reports the broken ones, and retries only those', async () => {
+    const present = new Set(['maps/map.png', 'maps/late.png']);
+    const read = (ref: AssetRef) =>
+      present.has(ref.path) ? Promise.resolve(encode(ref.path)) : Promise.reject(new Error(`no ${ref.path}`));
+    const uploader = new RelayUploader(base, DM_KEY, read);
+    const refs = [picture('gone'), { area: 'data', path: 'maps/notes.svg' } as const, picture('map'), picture('late')];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    await expect(uploader.ensure(refs)).rejects.toThrow(/no maps\/gone\.png.*notes\.svg/);
+    expect(puts(fetchSpy)).toEqual(['/api/asset/data/maps/map.png', '/api/asset/data/maps/late.png']);
+
+    fetchSpy.mockClear();
+    present.add('maps/gone.png');
+    await uploader.ensure([picture('gone'), picture('map')]);
+    expect(puts(fetchSpy)).toEqual(['/api/asset/data/maps/gone.png']);
+  });
+
+  it('goes on with the next asset when the relay refuses one', async () => {
+    const uploader = new RelayUploader(base, DM_KEY, (ref) => Promise.resolve(encode(ref.path)));
+    const real = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) =>
+      init?.method === 'PUT' && String(url).endsWith('big.png')
+        ? Promise.resolve(new Response('too large', { status: 413 }))
+        : real(url, init),
+    );
+    await expect(uploader.ensure([picture('big'), picture('map')])).rejects.toThrow('HTTP 413 (too large)');
+    await addPlayerLink();
+    expect((await real(`${base}/asset/data/maps/map.png?token=${PLAYER_TOKEN}`)).status).toBe(200);
+  });
+
+  it('uploads a picture or a file of a model again after the app replaced it at the same path', async () => {
+    const content: typeof files = { ...files, 'data/maps/token.png': encode('first') };
+    let whileReading = () => {};
+    const uploader = new RelayUploader(base, DM_KEY, async (ref) => {
+      const bytes = content[`${ref.area}/${ref.path}`]!;
+      whileReading();
+      return bytes;
+    });
+    const refs = [picture('token'), { area: 'data', path: 'maps/house.gltf' } as const];
+    await uploader.ensure(refs);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    await uploader.ensure(refs);
+    expect(puts(fetchSpy)).toEqual([]);
+
+    content['data/maps/token.png'] = encode('second');
+    uploader.forget('maps/token.png');
+    await uploader.ensure(refs);
+    content['data/maps/wall.png'] = new Uint8Array([6]);
+    uploader.forget('maps');
+    // Replaced once more while the upload already has the old bytes.
+    whileReading = () => uploader.forget('maps/token.png');
+    await uploader.ensure(refs);
+    expect(puts(fetchSpy)).toEqual(['/api/asset/data/maps/token.png', '/api/asset/data/maps/wall.png']);
+    whileReading = () => {};
+    content['data/maps/token.png'] = encode('third');
+    await uploader.ensure(refs);
+    await addPlayerLink();
+    const served = await fetch(`${base}/asset/data/maps/token.png?token=${PLAYER_TOKEN}`);
+    expect(await served.text()).toBe('third');
+  });
 });

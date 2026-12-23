@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { CONDITIONS, SELF_EFFECT_SPELL_MAX, type PlayerChange, type SheetEditMode } from '@/core/model';
-import type { PlayerSheet, SyncPayload } from '@/sync/protocol';
+import type { PlayerSheet } from '@/sync/protocol';
 import { Button, conditionRule, Icon, Popover, Term } from '../../kit';
 import { conditionLabel } from '../conditionLabel';
+import type { PlayerSend } from '../playerSend';
 import { usePlayerStore } from '../playerStore';
 import { waitingEdit } from '../waitingEdits';
 
@@ -13,19 +14,15 @@ type Toggle = Extract<PlayerChange, { field: 'condition' | 'concentration' }>;
  * remove themselves, an "Add condition" list with each rule, and concentration. In 'approve' mode a change
  * shows the asked-for value, marked as waiting, until the DM answers, like a sheet edit.
  */
-export function SelfEffects(props: {
-  sheet: PlayerSheet;
-  mode: Exclude<SheetEditMode, 'off'>;
-  send: (payload: SyncPayload) => void;
-}) {
+export function SelfEffects(props: { sheet: PlayerSheet; mode: Exclude<SheetEditMode, 'off'>; send: PlayerSend }) {
   const { sheet, mode, send } = props;
   const waitingEdits = usePlayerStore((s) => s.waitingEdits);
   const waitForEdit = usePlayerStore((s) => s.waitForEdit);
   const [spell, setSpell] = useState('');
   const approve = mode === 'approve';
   const toggle = (confirmed: Toggle, change: Toggle) => {
-    if (approve) waitForEdit(change, confirmed);
-    send({ type: 'selfEffect', combatantId: sheet.id, effect: change });
+    const sent = send({ type: 'selfEffect', combatantId: sheet.id, effect: change });
+    if (approve && sent) waitForEdit(change, confirmed);
   };
   const concentration: Toggle = { field: 'concentration', spell: '', value: sheet.concentrating };
   const concentrating = ((approve && waitingEdit(waitingEdits, concentration)) || concentration).value;

@@ -33,9 +33,16 @@ describe('DM character sheet', () => {
     expect(sessionSummary(creature, { ...emptyPlayerSheet(), hitDiceUsed: 2 })).toBe(
       'HP 20/20 · Level 1 slots used 0/4 · Hit dice used 2/5',
     );
-    const session = { hp: 0, tempHp: 3, slotsUsed: { '1': 2 }, deathSaves: { successes: 1, failures: 2 } };
+    const session = {
+      hp: 0,
+      tempHp: 3,
+      slotsUsed: { '1': 2 },
+      deathSaves: { successes: 1, failures: 2, stable: false },
+    };
     expect(sessionSummary(creature, { ...emptyPlayerSheet(), session })).toBe(
       'HP 0/20, 3 temporary · Level 1 slots used 2/4 · Death saves 1/2 (successes/failures) · Hit dice used 0/5',
     );
+    const stable = { ...session, deathSaves: { successes: 0, failures: 0, stable: true } };
+    expect(sessionSummary(creature, { ...emptyPlayerSheet(), session: stable })).toContain(' · Stable · ');
   });
 });

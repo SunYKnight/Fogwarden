@@ -5,7 +5,8 @@ import { Repository } from '@/data/repository';
 import { useAppStore } from '@/state/appStore';
 import { useRemoteDmStore } from '@/sync/dmMirror';
 import { DmApp } from '@/ui/DmApp';
-import '@/ui/app.css';
+import '@/ui/styles/base.css';
+import '@/ui/styles/dm.css';
 
 const root = document.getElementById('root');
 if (!root) {

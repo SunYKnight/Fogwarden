@@ -1,20 +1,21 @@
 import { useMemo, useState, type MouseEvent, type ReactNode } from 'react';
-import { CREATURE_TYPES, nowIso, type Creature } from '@/core/model';
+import { CREATURE_TYPES, type Creature } from '@/core/model';
 import { countOf } from '@/core/plural';
 import { formatCr } from '@/core/rules/abilities';
 import { DND5E_API_PACK } from '@/data/dnd5eApiImport';
 import { MY_CONTENT } from '@/data/packs';
 import type { LibraryEntry } from '@/data/repository';
 import { useAppStore } from '@/state/appStore';
-import { packName, useLibraryStore } from '@/state/libraryStore';
+import { useLibraryStore } from '@/state/libraryStore';
 import { CreatureThumb } from '../creatureTypes/CreatureThumb';
 import { StatBlock } from '../creature/StatBlock';
-import { Button, confirmDialog, EmptyState, openContextMenu, type MenuItem } from '../kit';
+import { Button, EmptyState, openContextMenu } from '../kit';
 import { attachPortraitsFromApi } from './AttachPortraitsDialog';
 import { openCreatureImport, openDndApiImport } from './compendiumUi';
 import { FilterRow, FilterSelect, type FilterChip } from './FilterRow';
 import { OriginBadge } from './OriginBadge';
 import { distinct } from './ItemSpellLibrary';
+import { libraryActions, RemoveButton, type LibraryActions } from './libraryActions';
 
 type SortKey = 'name' | 'cr' | 'type';
 type Entry = LibraryEntry<'creature'>;
@@ -127,91 +128,25 @@ function FilterBar({
   );
 }
 
-export interface CreatureActions {
-  edit(entry: Entry): void;
-  duplicate(creature: Creature): Promise<void>;
-  /** Deletes a My content creature or reverts an override, after asking. */
-  remove(entry: Entry): Promise<void>;
-  menuItems(entry: Entry): MenuItem[];
-}
+export type CreatureActions = LibraryActions<'creature'>;
 
 /** Edit, duplicate and delete or revert of library creatures; `select` shows a new duplicate. */
 export function useCreatureActions(select: (id: string) => void): CreatureActions {
-  const repository = useAppStore((s) => s.repository);
-  const reportError = useAppStore((s) => s.reportError);
   const navigate = useAppStore((s) => s.navigate);
-  const refresh = useLibraryStore((s) => s.refresh);
-
-  const edit = (entry: Entry) => navigate({ page: 'creature-editor', ref: entry.ref });
-
-  const duplicate = async (creature: Creature) => {
-    const at = nowIso();
-    const name = `${creature.name} copy`;
-    const id = await repository.newLibraryId('creature', name);
-    const copy = { ...creature, id, name, createdAt: at, updatedAt: at };
-    const stored = await repository.save('creature', copy);
-    await refresh('creature');
-    select(stored.id);
-    useAppStore.getState().notify(`Created "${stored.name}"`);
-  };
-
-  const remove = async ({ ref, doc, overrides }: Entry) => {
-    const original = overrides[0] && packName(useLibraryStore.getState().packs, overrides[0]);
-    const ok = await confirmDialog(
-      original
-        ? {
-            title: 'Revert to pack version',
-            message: `Your copy of "${doc.name}" is deleted and the version from "${original}" comes back.`,
-            confirmLabel: 'Revert',
-            danger: true,
-          }
-        : {
-            title: 'Delete creature',
-            message: `"${doc.name}" is removed from your compendium.`,
-            confirmLabel: 'Delete creature',
-            danger: true,
-          },
-    );
-    if (ok) {
-      await repository.remove('creature', ref.id);
-      await refresh('creature');
-    }
-  };
-
-  const menuItems = (entry: Entry): MenuItem[] => [
-    { label: 'Edit', icon: 'edit', run: () => edit(entry) },
-    { label: 'Duplicate', icon: 'copy', run: () => duplicate(entry.doc).catch(reportError) },
-    {
-      label: entry.overrides.length > 0 ? 'Revert to pack version' : 'Delete',
-      icon: entry.overrides.length > 0 ? 'undo' : 'trash',
-      danger: true,
-      disabled: entry.pack !== MY_CONTENT,
-      run: () => remove(entry).catch(reportError),
-    },
-  ];
-
-  return { edit, duplicate, remove, menuItems };
+  return libraryActions('creature', (entry) => navigate({ page: 'creature-editor', ref: entry.ref }), select);
 }
 
 /** A selected creature: origin, Edit, Duplicate, Delete or Revert, portrait, `children`, stat block. */
 export function CreaturePreview(props: { entry: Entry; actions: CreatureActions; children?: ReactNode }) {
   const { entry, actions, children } = props;
-  const reportError = useAppStore((s) => s.reportError);
   return (
     <>
       <div className="row">
         <OriginBadge entry={entry} />
         <div className="spacer" />
         <Button icon="edit" label="Edit" onClick={() => actions.edit(entry)} />
-        <Button icon="copy" label="Duplicate" onClick={() => actions.duplicate(entry.doc).catch(reportError)} />
-        {entry.pack === MY_CONTENT && (
-          <Button
-            icon={entry.overrides.length > 0 ? 'undo' : 'trash'}
-            label={entry.overrides.length > 0 ? 'Revert' : 'Delete'}
-            variant="danger"
-            onClick={() => actions.remove(entry).catch(reportError)}
-          />
-        )}
+        <Button icon="copy" label="Duplicate" onClick={() => actions.duplicate(entry)} />
+        <RemoveButton kind="creature" entry={entry} />
       </div>
       <CreatureThumb creature={entry.doc} alt={`Portrait of ${entry.doc.name}`} className="creature-portrait" />
       {children}

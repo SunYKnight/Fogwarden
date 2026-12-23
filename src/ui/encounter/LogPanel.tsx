@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Encounter, LogEntry } from '@/core/model';
+import type { LogEntry } from '@/core/model';
 import { useAppStore } from '@/state/appStore';
 import { addLog } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
@@ -31,12 +31,13 @@ function LogLine({ entry }: { entry: LogEntry }) {
 }
 
 /** Encounter log, oldest first under its rounds and scrolled to the newest entry, with a free note input. */
-export function LogPanel({ encounter }: { encounter: Encounter }) {
+export function LogPanel() {
+  const log = useEncounterStore((s) => s.encounter?.log) ?? [];
   const update = useEncounterStore((s) => s.update);
   const [note, setNote] = useState('');
   const end = useRef<HTMLDivElement>(null);
-  const groups = groupLog(encounter.log, MAX_SHOWN);
-  const count = encounter.log.length;
+  const groups = groupLog(log, MAX_SHOWN);
+  const count = log.length;
 
   useEffect(() => end.current?.scrollIntoView({ block: 'nearest' }), [count]);
 

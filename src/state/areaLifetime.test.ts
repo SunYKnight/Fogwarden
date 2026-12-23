@@ -15,7 +15,7 @@ import {
   type AreaLifetime,
   type AreaSource,
 } from './areaLifetime';
-import { advanceTurn, rollConcentrationSave, settleHpChange } from './combatRules';
+import { advanceTurn, leaveCombat, rollConcentrationSave, setCondition, settleHpChange } from './combatRules';
 import { applyDamage, createPc, removeCombatant } from './encounterActions';
 import { onEncounterChange, useEncounterStore } from './encounterStore';
 
@@ -99,6 +99,28 @@ describe('areas that last for rounds', () => {
     expect(labels(e)).toEqual([]);
   });
 
+  it('keeps the rounds it has left when combat ends', () => {
+    const e = fight('Ann', 'Bo', 'Cy');
+    while (e.round < 2) advanceTurn(e, noCreature);
+    place(e, 'Smoke', { kind: 'rounds', rounds: 5 }, { kind: 'none' });
+    while (e.round < 5) advanceTurn(e, noCreature);
+    expect(describeAreaLife(e, e.markers[0]!)).toBe('2 rounds left');
+    leaveCombat(e);
+    expect(describeAreaLife(e, e.markers[0]!)).toBe('2 rounds left');
+    advanceTurn(e, noCreature);
+    expect(describeAreaLife(e, e.markers[0]!)).toBe('2 rounds left');
+  });
+
+  it('ends with the concentration an incapacitating condition breaks', () => {
+    const store = useEncounterStore.getState();
+    store.open(fight('Elara', 'Goblin'), null);
+    store.update((d) => void place(d, 'Web', { kind: 'concentration' }, by('elara')));
+    store.update((d) => setCondition(d, d.combatants[0]!, 'stunned', true));
+    const e = useEncounterStore.getState().encounter!;
+    expect(labels(e)).toEqual([]);
+    expect(texts(e).slice(-2)).toEqual(['Elara loses concentration (stunned)', 'Web ended (Elara lost concentration)']);
+  });
+
   it('lasts until removed without a duration, or without anybody to count turns by', () => {
     const e = fight('Ann');
     place(e, 'Rubble', { kind: 'until-removed' }, { kind: 'none' });
@@ -143,7 +165,7 @@ describe('areas held by concentration', () => {
       const elara = d.combatants[0]!;
       const before = elara.hp.current;
       elara.hp = applyDamage(elara.hp, 50);
-      settleHpChange(d, elara, before, 50);
+      settleHpChange(d, elara, { ...elara.hp, current: before }, 50);
       settleAreas(d);
     });
     expect(labels(downed)).toEqual([]);

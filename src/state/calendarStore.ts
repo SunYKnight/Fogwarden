@@ -3,6 +3,7 @@ import { withTimeOfDay, type Calendar } from '@/core/campaign/calendar';
 import { CampaignFiles } from '@/data/campaignFiles';
 import type { Repository } from '@/data/repository';
 import { useAppStore } from './appStore';
+import { campaignDocsChanged, queueCampaignWrite } from './campaignDocs';
 import { useEncounterStore } from './encounterStore';
 
 interface CalendarState {
@@ -18,27 +19,35 @@ function filesOf(campaignId: string): CampaignFiles {
   return new CampaignFiles(useAppStore.getState().repository.storage, campaignId);
 }
 
-/** Writes the calendar; the store follows when it belongs to the running encounter's campaign. */
-export async function saveCampaignCalendar(campaignId: string, calendar: Calendar): Promise<Calendar> {
-  const saved = await filesOf(campaignId).saveCalendar(calendar);
-  if (useCalendarStore.getState().campaignId === campaignId) {
-    useCalendarStore.setState({ calendar: saved });
-  }
-  return saved;
-}
-
-function activeCalendar(): { campaignId: string; calendar: Calendar } {
-  const { campaignId, calendar } = useCalendarStore.getState();
-  if (campaignId === null || calendar === null) {
-    throw new Error('The running encounter has no campaign calendar');
-  }
-  return { campaignId, calendar };
+/**
+ * Changes the calendar as its file holds it now (null: none yet), so another tab's or device's change stays; the
+ * store follows when it belongs to the running encounter's campaign.
+ */
+export function updateCampaignCalendar(
+  campaignId: string,
+  change: (calendar: Calendar | null) => Calendar,
+): Promise<Calendar> {
+  return queueCampaignWrite(async () => {
+    const files = filesOf(campaignId);
+    const saved = await files.saveCalendar(change(await files.loadCalendar()));
+    if (useCalendarStore.getState().campaignId === campaignId) {
+      useCalendarStore.setState({ calendar: saved });
+    }
+    campaignDocsChanged();
+    return saved;
+  });
 }
 
 /** Sets the running campaign's time on the same in-game day (minutes since midnight). */
 export async function setCalendarTimeOfDay(minute: number): Promise<void> {
-  const { campaignId, calendar } = activeCalendar();
-  await saveCampaignCalendar(campaignId, withTimeOfDay(calendar, minute));
+  const { campaignId } = useCalendarStore.getState();
+  if (campaignId === null) {
+    throw new Error('No encounter is running');
+  }
+  await updateCampaignCalendar(campaignId, (calendar) => {
+    if (calendar === null) throw new Error('The running encounter has no campaign calendar');
+    return withTimeOfDay(calendar, minute);
+  });
 }
 
 /** Keeps the store on the calendar of the running encounter's campaign; returns the stop function. */
@@ -54,7 +63,8 @@ export function startCalendarSync(): () => void {
         filesOf(campaignId)
           .loadCalendar()
           .then((calendar) => {
-            if (useCalendarStore.getState().campaignId === campaignId) {
+            // The same campaign id in another data folder is another campaign.
+            if (loaded.campaignId === campaignId && loaded.repository === repository) {
               useCalendarStore.setState({ calendar });
             }
           })

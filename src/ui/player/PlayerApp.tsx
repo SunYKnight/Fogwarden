@@ -1,12 +1,12 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SCENE_LAYERS } from '@/render/layers';
 import type { MapPointerEvent } from '@/render/mapRenderContext';
 import { MapView } from '@/render/MapView';
 import { TokenLayer } from '@/render/tokens/TokenLayer';
 import { useAppStore } from '@/state/appStore';
-import type { SyncPayload, SyncTransport } from '@/sync/protocol';
+import type { SyncTransport } from '@/sync/protocol';
 import type { WebSocketTransport } from '@/sync/wsTransport';
 import { Button, ShortcutHost, useShortcuts } from '../kit';
 import { POINT_HINT_KEY, takeHint } from './deviceHints';
@@ -18,11 +18,12 @@ import { DiceOverlay } from './PlayerDice';
 import { PlayerDragOverlay, PlayerRuler } from './PlayerDragOverlay';
 import { HandoutOverlay, TurnBanner, TurnOrderStrip } from './PlayerOverlays';
 import { PlayerPanel } from './PlayerPanel';
+import { createPlayerSend } from './playerSend';
 import { cancelHold, playerPointer, pointerMoved, setMeasuring, usePlayerPointer } from './playerPointer';
 import { PlayerSound, VolumeControl } from './PlayerSound';
 import { usePlayerStore } from './playerStore';
 
-type Link = 'connecting' | 'open' | 'reconnecting' | 'revoked';
+type Link = 'connecting' | 'open' | 'reconnecting' | 'revoked' | 'outdated';
 
 // Long enough to read once; the hint never comes back on this device.
 const HINT_MS = 10_000;
@@ -58,7 +59,7 @@ export function PlayerApp(props: {
   const { transport, lan, uploadTo } = props;
   const map = usePlayerStore((s) => s.map);
   const terrain = usePlayerStore((s) => s.terrain);
-  const mapRevision = usePlayerStore((s) => s.mapRevision);
+  const terrainRevision = usePlayerStore((s) => s.terrainRevision);
   const camera = usePlayerStore((s) => s.camera);
   const encounter = usePlayerStore((s) => s.encounter);
   const viewName = usePlayerStore((s) => s.viewName);
@@ -68,26 +69,31 @@ export function PlayerApp(props: {
   const [hint, setHint] = useState(false);
   const [findMe, setFindMe] = useState(0);
   const press = useRef({ x: 0, y: 0 });
-  const send = useCallback((payload: SyncPayload) => transport.send(payload), [transport]);
+  const send = useMemo(() => createPlayerSend(transport), [transport]);
   const onPointer = useCallback((event: MapPointerEvent) => playerPointer(event, press.current, send), [send]);
 
   useEffect(() => {
-    const stop = transport.subscribe((payload) => usePlayerStore.getState().receive(payload));
+    const stop = transport.subscribe((payload) => {
+      const { receive, resendNote } = usePlayerStore.getState();
+      receive(payload);
+      // Every resend starts with it, so the DM is there to take the note.
+      if (payload.type === 'view') resendNote(send);
+    });
     transport.send({ type: 'hello' });
     return stop;
-  }, [transport]);
+  }, [transport, send]);
 
   useEffect(
     () =>
-      lan?.watchConnection((open) => {
-        const revoked = !open && lan.revoked;
-        if (revoked) {
+      lan?.watchLink((state) => {
+        usePlayerStore.setState({ online: state === 'open' });
+        if (state === 'revoked') {
           // A withdrawn link must not keep showing what it showed.
           usePlayerStore.setState({ map: null, terrain: null, encounter: null, fog: null, viewName: null });
           usePlayerStore.setState({ audio: null, scene: null, interlude: null, viewCombatantId: null });
           usePlayerStore.setState({ rollHistory: [], rollShown: null, handout: null, initiativeRolled: null });
         }
-        setLink((prev) => (open ? 'open' : revoked ? 'revoked' : prev === 'open' ? 'reconnecting' : prev));
+        setLink((prev) => (state !== 'closed' ? state : prev === 'open' ? 'reconnecting' : prev));
       }),
     [lan],
   );
@@ -121,6 +127,7 @@ export function PlayerApp(props: {
     connecting: 'Connecting to the DM…',
     reconnecting: 'Connection lost, reconnecting…',
     revoked: 'This link no longer works; ask the DM for the new one',
+    outdated: 'The app was updated; reload this page',
     open: map ? null : 'Waiting for the DM to show a map',
   };
   const hints = hint ? [viewName, 'Hold the map to point at a spot', local ? 'Esc closes this window' : null] : [];
@@ -148,7 +155,7 @@ export function PlayerApp(props: {
           <MapView
             map={map}
             terrain={terrain}
-            terrainVersion={mapRevision}
+            terrainVersion={terrainRevision}
             mode="player"
             fogMode="player"
             camera={camera?.mode ?? 'top'}

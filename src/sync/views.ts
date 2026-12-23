@@ -8,6 +8,7 @@ import {
   type PlayerFeatures,
   type PlayerLinks,
 } from '@/core/model';
+import type { Repository } from '@/data/repository';
 import { useAppStore, type Route } from '@/state/appStore';
 import { useEncounterStore } from '@/state/encounterStore';
 import { useLibraryStore } from '@/state/libraryStore';
@@ -136,7 +137,11 @@ export function startViewLinks(): () => void {
   let generation = 0;
   let campaign: string | null = null;
   let party: { campaignId: string | null; members: PartyMember[] } = { campaignId: null, members: [] };
-  let partyAsked: { key: string; route: Route | null } = { key: '', route: null };
+  let partyAsked: { key: string; route: Route | null; repository: Repository | null } = {
+    key: '',
+    route: null,
+    repository: null,
+  };
   let partyLoads = 0;
 
   // The party is edited on the campaign page, which saves straight to the
@@ -150,6 +155,13 @@ export function startViewLinks(): () => void {
       .then(({ campaigns }) => {
         if (mine === partyLoads) {
           const loaded = campaigns.find((c) => c.id === campaignId);
+          // Deleted, or another data folder is open: what its players still
+          // send must not create its folder again.
+          if (!loaded && !useEncounterStore.getState().encounter) {
+            campaign = null;
+            wantedCampaign = null;
+            useViewLinksStore.setState({ campaignId: null, views: [PARTY], linked: [PARTY] });
+          }
           const features = loaded?.playerFeatures ?? noPlayerFeatures();
           party = { campaignId, members: loaded?.party ?? [] };
           const players = Object.fromEntries(party.members.filter((m) => m.player).map((m) => [m.id, m.player]));
@@ -172,7 +184,7 @@ export function startViewLinks(): () => void {
   };
 
   const update = () => {
-    const { settings, setSettings, reportError, route } = useAppStore.getState();
+    const { settings, setSettings, reportError, route, repository } = useAppStore.getState();
     const { encounter } = useEncounterStore.getState();
     const current = useViewLinksStore.getState();
     // An open encounter decides; a campaign asked for only counts without one.
@@ -189,8 +201,9 @@ export function startViewLinks(): () => void {
       useViewLinksStore.setState({ campaignId: campaign, features: noPlayerFeatures(), players: {} });
     }
     const askKey = `${campaign}|${encounter?.id ?? ''}`;
-    if (campaign !== null && (askKey !== partyAsked.key || route !== partyAsked.route)) {
-      partyAsked = { key: askKey, route };
+    const asked = askKey === partyAsked.key && route === partyAsked.route && repository === partyAsked.repository;
+    if (campaign !== null && !asked) {
+      partyAsked = { key: askKey, route, repository };
       loadParty(campaign);
     }
     const creatures = useLibraryStore.getState().listings.creature.entries;

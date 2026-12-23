@@ -1,5 +1,6 @@
 import {
   freshCombatState,
+  freshDeathSaves,
   newId,
   nowIso,
   type AssetRef,
@@ -167,7 +168,7 @@ export function longRest(c: Combatant): void {
   c.hp.current = c.hp.max;
   c.hp.temp = 0;
   c.resources.slotsUsed = {};
-  c.deathSaves = { successes: 0, failures: 0 };
+  c.deathSaves = freshDeathSaves();
 }
 
 /** Hit dice still spent after a long rest: 5e gives back half the level, at least one; all without a level. */
@@ -214,7 +215,7 @@ export function identicalGroups<C extends Combatant>(combatants: readonly C[]): 
  * Characters whose player the DM asked to roll their own initiative and who have none yet, in turn order; an
  * initiative the DM typed meanwhile ends the asking too.
  */
-export function missingInitiative(encounter: Encounter): Combatant[] {
+export function missingInitiative(encounter: Pick<Encounter, 'combatants' | 'initiativeAsked'>): Combatant[] {
   return encounter.combatants.filter((c) => c.initiative === null && encounter.initiativeAsked.includes(c.id));
 }
 
@@ -225,7 +226,7 @@ export function orderByInitiative<C extends Combatant>(combatants: readonly C[],
 }
 
 /** Combatant whose turn it is; null before the first round starts. */
-export function currentCombatant(encounter: Encounter): Combatant | null {
+export function currentCombatant(encounter: Pick<Encounter, 'combatants' | 'round' | 'turnIndex'>): Combatant | null {
   return encounter.round > 0 ? (encounter.combatants[encounter.turnIndex] ?? null) : null;
 }
 
@@ -253,7 +254,10 @@ export function moveCombatant(encounter: Encounter, from: number, to: number): v
   }
 }
 
-/** The next combatant in order takes over when the current one is removed, after the last a new round's first. */
+/**
+ * The next combatant in order takes over when the current one is removed, after the last a new round's first;
+ * its start of turn is `removeFromFight`'s.
+ */
 export function removeCombatant(encounter: Encounter, id: string): void {
   const index = encounter.combatants.findIndex((c) => c.id === id);
   if (index >= 0) {
@@ -309,14 +313,14 @@ export function previousTurn(encounter: Encounter): void {
  * unknown.
  */
 export function movedThisTurn(
-  encounter: Encounter,
+  encounter: Pick<Encounter, 'combatants' | 'round' | 'turnIndex' | 'turnStart'>,
   grid: Grid,
   rule: Settings['diagonalRule'],
   difficult: SquareSet = NO_SQUARES,
 ): MoveCost | null {
-  const position = currentCombatant(encounter)?.position;
+  const mover = currentCombatant(encounter);
   const start = encounter.turnStart;
-  return position && start ? moveCostFt(start, position, grid, rule, difficult) : null;
+  return mover?.position && start ? moveCostFt(start, mover.position, mover.size, grid, rule, difficult) : null;
 }
 
 /** `detail` holds the dice behind `text`; entries without it keep the old shape. */

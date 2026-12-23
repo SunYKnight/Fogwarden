@@ -6,12 +6,15 @@ import { parseCreatureFile } from '@/core/import/creatureFile';
 import { parseItemFile } from '@/core/items';
 import { parseSpellFile } from '@/core/spells';
 import { parseTableFile } from '@/core/tables';
+import { CAST, JOURNAL, QUESTS } from './campaignFiles';
+import { BUILD_FILE, KIND_LAYOUTS, PICTURE_EXTENSIONS, SHEET_FILE } from './repository';
 import type { Storage } from './storage';
 
 /**
  * Version history of the data root (desktop: `src-tauri/src/history.rs`). Before a write replaces or removes a
  * file, its previous content is kept in `history/<YYYY-MM-DD>/<path>` (first version per file and day);
- * restores keep what they replace in `history/<YYYY-MM-DD> <HH-MM-SS> before restore/`.
+ * restores and removals keep what they replace or delete in `history/<YYYY-MM-DD> <HH-MM-SS> before restore/` or
+ * `… before removal/`, so a removal keeps the last content of a file changed earlier that day.
  */
 const HISTORY_DIR = 'history';
 
@@ -32,7 +35,7 @@ export interface HistoryFile {
 }
 
 export interface HistoryFolder {
-  /** `YYYY-MM-DD`, or `YYYY-MM-DD HH-MM-SS before restore`; names sort by time. */
+  /** `YYYY-MM-DD`, or `YYYY-MM-DD HH-MM-SS before restore` or `… before removal`; names sort by time. */
   name: string;
   files: HistoryFile[];
 }
@@ -110,46 +113,57 @@ interface DocumentRule {
 const SOURCE = '(library|packs/[^/]+)';
 const CAMPAIGN = '^campaigns/([^/]+)/';
 
+const escaped = (text: string) => text.replaceAll('.', '\\.');
+
+/** Rule for a library kind stored as one file per document. */
+function libraryFileRule(kind: 'marker' | 'table' | 'item' | 'spell'): DocumentRule {
+  const { dir, file } = KIND_LAYOUTS[kind];
+  return {
+    kind,
+    pattern: new RegExp(`^${SOURCE}/${dir}/([^/]+)${escaped(file)}$`),
+    id: (m) => m[2]!,
+    main: (m) => m[0]!,
+  };
+}
+
+/** Rule for a campaign's Markdown documents in `folder`. */
+function campaignFileRule(kind: 'journal' | 'quest', folder: string): DocumentRule {
+  return {
+    kind,
+    pattern: new RegExp(`${CAMPAIGN}${folder}/([^/]+)\\.md$`),
+    id: (m) => m[2]!,
+    main: (m) => m[0]!,
+  };
+}
+
+const PICTURE = `\\.(?:${PICTURE_EXTENSIONS.join('|')})`;
+const CREATURES = KIND_LAYOUTS.creature.dir;
+const MAPS = KIND_LAYOUTS.map.dir;
+// `.json` is the stat block of data folders older than the text layout.
+const CREATURE_FILES = [KIND_LAYOUTS.creature.file, SHEET_FILE, BUILD_FILE, '.json'].map(escaped);
+
 // First match wins: a map's pictures belong to the map, not to "File".
 const DOCUMENT_RULES: DocumentRule[] = [
   { kind: 'settings', pattern: /^settings\.json$/, id: () => 'settings', main: (m) => m[0]! },
   {
     kind: 'creature',
-    // Pictures (`<id>.token.png`) and the sheet (`<id>.sheet.json`) belong to the creature.
-    pattern: new RegExp(`^${SOURCE}/creatures/([^/.]+)(?:\\.token|\\.sheet)?\\.[a-z]+$`, 'i'),
+    pattern: new RegExp(
+      `^${SOURCE}/${CREATURES}/([^/]+?)(?:${CREATURE_FILES.join('|')}|(?:\\.token)?${PICTURE})$`,
+      'i',
+    ),
     id: (m) => m[2]!,
-    main: (m) => `${m[1]}/creatures/${m[2]}.txt`,
-  },
-  {
-    kind: 'marker',
-    pattern: new RegExp(`^${SOURCE}/markers/([^/]+)\\.json$`),
-    id: (m) => m[2]!,
-    main: (m) => m[0]!,
+    main: (m) => `${m[1]}/${CREATURES}/${m[2]}${KIND_LAYOUTS.creature.file}`,
   },
   {
     kind: 'map',
-    pattern: new RegExp(`^${SOURCE}/maps/([^/]+)/`),
+    pattern: new RegExp(`^${SOURCE}/${MAPS}/([^/]+)/`),
     id: (m) => m[2]!,
-    main: (m) => `${m[1]}/maps/${m[2]}/map.json`,
+    main: (m) => `${m[1]}/${MAPS}/${m[2]}${KIND_LAYOUTS.map.file}`,
   },
-  {
-    kind: 'table',
-    pattern: new RegExp(`^${SOURCE}/tables/([^/]+)\\.txt$`),
-    id: (m) => m[2]!,
-    main: (m) => m[0]!,
-  },
-  {
-    kind: 'item',
-    pattern: new RegExp(`^${SOURCE}/items/([^/]+)\\.md$`),
-    id: (m) => m[2]!,
-    main: (m) => m[0]!,
-  },
-  {
-    kind: 'spell',
-    pattern: new RegExp(`^${SOURCE}/spells/([^/]+)\\.md$`),
-    id: (m) => m[2]!,
-    main: (m) => m[0]!,
-  },
+  libraryFileRule('marker'),
+  libraryFileRule('table'),
+  libraryFileRule('item'),
+  libraryFileRule('spell'),
   {
     kind: 'sounds',
     pattern: new RegExp(`^${SOURCE}/sounds/`),
@@ -169,23 +183,13 @@ const DOCUMENT_RULES: DocumentRule[] = [
     id: (m) => m[2]!,
     main: (m) => `campaigns/${m[1]}/encounters/${m[2]}/encounter.json`,
   },
-  {
-    kind: 'journal',
-    pattern: new RegExp(`${CAMPAIGN}journal/([^/]+)\\.md$`),
-    id: (m) => m[2]!,
-    main: (m) => m[0]!,
-  },
+  campaignFileRule('journal', JOURNAL.folder),
+  campaignFileRule('quest', QUESTS.folder),
   {
     kind: 'cast',
-    pattern: new RegExp(`${CAMPAIGN}people-and-places/([^/.]+)\\.[a-z]+$`, 'i'),
+    pattern: new RegExp(`${CAMPAIGN}${CAST.folder}/([^/]+?)(?:\\.md|${PICTURE})$`, 'i'),
     id: (m) => m[2]!,
-    main: (m) => `campaigns/${m[1]}/people-and-places/${m[2]}.md`,
-  },
-  {
-    kind: 'quest',
-    pattern: new RegExp(`${CAMPAIGN}quests/([^/]+)\\.md$`),
-    id: (m) => m[2]!,
-    main: (m) => m[0]!,
+    main: (m) => `campaigns/${m[1]}/${CAST.folder}/${m[2]}.md`,
   },
   { kind: 'calendar', pattern: new RegExp(`${CAMPAIGN}calendar\\.json$`), id: (m) => m[1]!, main: (m) => m[0]! },
   { kind: 'handout', pattern: new RegExp(`${CAMPAIGN}handouts/(.+)$`), id: (m) => m[2]!, main: (m) => m[0]! },
@@ -238,15 +242,25 @@ export function restorePlan(listing: HistoryListing, folder: string, key: string
   return [...plan.values()];
 }
 
-const FOLDER_NAME = /^(\d{4}-\d{2}-\d{2})(?: (\d{2})-(\d{2})-(\d{2}) before restore)?$/;
+const FOLDER_NAME = /^(\d{4}-\d{2}-\d{2})(?: (\d{2})-(\d{2})-(\d{2}) before (restore|removal))?$/;
 
-/** Day (`YYYY-MM-DD`) and, for versions a restore replaced, the time (`HH:MM:SS`) of a history folder. */
-export function historyFolderTime(name: string): { day: string; restoredAt: string | null } {
+export interface HistoryFolderTime {
+  /** `YYYY-MM-DD`. */
+  day: string;
+  /** What the folder's versions were kept for, and when (`HH:MM:SS`); null for a day's first versions. */
+  action: { cause: 'restore' | 'removal'; time: string } | null;
+}
+
+export function historyFolderTime(name: string): HistoryFolderTime {
   const match = FOLDER_NAME.exec(name);
   if (!match) {
     throw new Error(`Not a history folder: ${name}`);
   }
-  return { day: match[1]!, restoredAt: match[2] ? `${match[2]}:${match[3]}:${match[4]}` : null };
+  const [, day, hours, minutes, seconds, cause] = match;
+  return {
+    day: day!,
+    action: cause ? { cause: cause as 'restore' | 'removal', time: `${hours}:${minutes}:${seconds}` } : null,
+  };
 }
 
 const namedJson = z.object({ name: z.string() });

@@ -1,3 +1,5 @@
+import { errorMessage } from '@/core/errors';
+
 /** Where the DM reviews player requests; every notice points there. */
 const WHERE = 'see Requests on the Play page';
 
@@ -24,20 +26,20 @@ export function requestNotice(
   return what === null ? null : `${what}; ${WHERE}`;
 }
 
-/** Runs `run` for each item one after another; a failure does not stop the rest. */
+/** Runs `run` for each item one after another; a failure does not stop the rest. `errors` holds each reason once. */
 export async function runEach<T>(
   items: readonly T[],
   run: (item: T) => Promise<unknown>,
 ): Promise<{ done: number; errors: unknown[] }> {
   let done = 0;
-  const errors: unknown[] = [];
+  const errors = new Map<string, unknown>();
   for (const item of items) {
     try {
       await run(item);
       done += 1;
     } catch (error) {
-      errors.push(error);
+      errors.set(errorMessage(error), error);
     }
   }
-  return { done, errors };
+  return { done, errors: [...errors.values()] };
 }

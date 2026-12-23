@@ -4,12 +4,15 @@ import { useCallback, useEffect, useId } from 'react';
 import { Raycaster, Vector2, type Camera, type Object3D } from 'three';
 import { z } from 'zod';
 import { create } from 'zustand';
-import { newId, type AssetRef, type MapPoint, type Prop, type WorldVec3 } from '@/core/model';
+import { gltfBounds } from '@/core/gltfBounds';
+import { isPlant } from '@/core/import/damCatalog';
+import { newId, type AssetRef, type MapPoint, type ModelBounds, type Prop, type WorldVec3 } from '@/core/model';
+import { safeFileName } from '@/data/storage';
 import { findHit } from '@/render/MapView';
 import { usePropObjects } from '@/render/props/propObjects';
 import { useAppStore } from '@/state/appStore';
 import { useEditorStore } from '@/state/editorStore';
-import { readGltfJson } from '@/sync/relayClient';
+import { modelSideFiles, readGltfJson } from '@/sync/relayClient';
 import { CheckboxField } from '@/ui/components/fields';
 import { Button, useShortcuts } from '@/ui/kit';
 import type { EditorTool } from '../../tool';
@@ -34,11 +37,17 @@ const requiredExtensionsSchema = z.object({ extensionsRequired: z.array(z.string
 type GizmoMode = 'translate' | 'rotate' | 'scale';
 const GIZMO_LABELS: Record<GizmoMode, string> = { translate: 'Move', rotate: 'Rotate', scale: 'Scale' };
 
+interface ImportedModel {
+  asset: AssetRef;
+  name: string;
+  bounds: ModelBounds | null;
+}
+
 interface PropToolState {
   /** Imported model waiting for a click on the map. */
-  pending: { asset: AssetRef; name: string } | null;
-  /** Last imported model, so it can be placed again without importing twice. */
-  last: { asset: AssetRef; name: string } | null;
+  pending: ImportedModel | null;
+  /** Last model imported into the open map, so it can be placed again without importing twice. */
+  last: ImportedModel | null;
   importing: boolean;
   gizmo: GizmoMode;
   snap: boolean;
@@ -54,6 +63,11 @@ export const usePropTool = create<PropToolState>(() => ({
   cursor: null,
 }));
 
+// The models lie in the assets of the map they were imported into.
+useEditorStore.subscribe((state, previous) => {
+  if (state.map?.id !== previous.map?.id) usePropTool.setState({ pending: null, last: null });
+});
+
 /** Throws when the model needs a decoder the prop loader lacks. */
 export function assertLoadableModel(name: string, bytes: Uint8Array): void {
   const document = readGltfJson({ area: 'content', path: name }, bytes);
@@ -64,34 +78,46 @@ export function assertLoadableModel(name: string, bytes: Uint8Array): void {
   }
 }
 
-/** Copies the chosen model file (plus .bin/texture files of a .gltf) into the map's asset folder. */
-async function importModel(files: File[]): Promise<void> {
+/** The model at its stored name and, of `files`, those it names, where it looks for them. */
+async function modelFiles(model: File, bytes: Uint8Array, files: File[]): Promise<Map<string, Uint8Array>> {
+  const path = safeFileName(model.name);
+  const stored = new Map([[path, bytes]]);
+  for (const { ref } of modelSideFiles({ area: 'data', path }, bytes)) {
+    // Browsers hand over picked files without their folders.
+    const file = files.find((f) => f.name === ref.path.slice(ref.path.lastIndexOf('/') + 1));
+    if (file) stored.set(ref.path, new Uint8Array(await file.arrayBuffer()));
+  }
+  return stored;
+}
+
+/** Copies the chosen model file (plus .bin/texture files of a .gltf) into the map's assets. */
+export async function importModel(files: File[]): Promise<void> {
+  const map = editorMap();
   const model = files.find((f) => MODEL_FILE.test(f.name));
   if (!model) {
     throw new Error('Choose a .glb or .gltf file');
   }
-  assertLoadableModel(model.name, new Uint8Array(await model.arrayBuffer()));
-  const map = editorMap();
+  const bytes = new Uint8Array(await model.arrayBuffer());
+  assertLoadableModel(model.name, bytes);
+  const bounds = gltfBounds(readGltfJson({ area: 'content', path: model.name }, bytes));
   const { repository } = useAppStore.getState();
   usePropTool.setState({ importing: true });
   try {
-    const refs = await Promise.all(
-      files.map(
-        async (f) =>
-          [f, await repository.importMapAsset(map.id, f.name, new Uint8Array(await f.arrayBuffer()))] as const,
-      ),
-    );
-    const asset = refs.find(([f]) => f === model)![1];
-    const imported = { asset, name: model.name.replace(MODEL_FILE, '') };
-    usePropTool.setState({ pending: imported, last: imported });
+    const stored = await modelFiles(model, bytes, files);
+    const asset = await repository.importMapModel(map.id, safeFileName(model.name), stored);
+    const imported = { asset, name: model.name.replace(MODEL_FILE, ''), bounds };
+    // Another map may have been opened while the files were copied.
+    if (useEditorStore.getState().map?.id === map.id) usePropTool.setState({ pending: imported, last: imported });
   } finally {
     usePropTool.setState({ importing: false });
   }
 }
 
-function placeProp(point: MapPoint): void {
+export function placeProp(point: MapPoint): void {
   const { pending } = usePropTool.getState();
   if (pending) {
+    // The box around a tree's crown would hide and block far too much.
+    const solid = !isPlant(pending.name, pending.asset.path);
     const prop: Prop = {
       id: newId(),
       name: pending.name,
@@ -100,9 +126,10 @@ function placeProp(point: MapPoint): void {
       rotationDeg: [0, 0, 0],
       scale: [METERS_TO_FEET, METERS_TO_FEET, METERS_TO_FEET],
       projectMap: false,
-      occludesSight: true,
-      blocksMovement: true,
+      occludesSight: solid,
+      blocksMovement: solid,
       walkable: false,
+      ...(pending.bounds && { bounds: pending.bounds }),
     };
     addItem('Add prop', (d) => d.props, prop, 'prop');
     usePropTool.setState({ pending: null });

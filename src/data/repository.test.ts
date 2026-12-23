@@ -8,9 +8,12 @@ import {
   createMap,
   defaultSettings,
   emptyPlayerSheet,
+  newId,
   PLAYER_PENDING_SCHEMA_VERSION,
+  type AssetRef,
   type BattleMap,
   type Encounter,
+  type Prop,
 } from '@/core/model';
 import { HeightField } from '@/core/terrain/heightfield';
 import { fogSize } from '@/core/vision/fog';
@@ -28,6 +31,21 @@ const text = (storage: MemoryStorage, path: string) => storage.files.data.get(pa
 /** Installs an empty pack `id` in the content root (shipped) or the data root (imported). */
 function addPack(storage: MemoryStorage, area: 'data' | 'content', id: string, name = id) {
   storage.files[area].set(`packs/${id}/pack.json`, JSON.stringify({ id, name }));
+}
+
+function prop(asset: AssetRef, solid = true): Prop {
+  return {
+    id: newId(),
+    name: 'Prop',
+    asset,
+    position: [0, 0, 0],
+    rotationDeg: [0, 0, 0],
+    scale: [1, 1, 1],
+    projectMap: false,
+    occludesSight: solid,
+    blocksMovement: solid,
+    walkable: false,
+  };
 }
 
 const SRD = packSource('content', 'srd');
@@ -155,6 +173,42 @@ describe('Repository maps', () => {
     expect(HeightField.fromMap(await repository.load('map', { area: 'data', id: map.id })).data).toEqual(after);
   });
 
+  it('reads as the old or the new map wherever a save was cut off', async () => {
+    const small = sculptedMap();
+    const big = createMap({ name: 'Hill', image: null, squaresX: 5, squaresY: 4, pxPerSquare: 70 });
+    const field = HeightField.fromMap(big);
+    field.data.forEach((_, i) => (field.data[i] = i * 400));
+    const next = { ...big, id: small.id, terrain: { ...big.terrain, heights: field.encode() } };
+    const ref = { area: 'data' as const, id: small.id };
+    const seen: string[] = [];
+    let finished = false;
+    for (let writes = 0; !finished; writes++) {
+      const { storage, repository } = setup();
+      await repository.storeMap(small);
+      const before = await repository.load('map', ref);
+      let left = writes;
+      const crash = () => {
+        if (left-- === 0) throw new Error('power loss');
+      };
+      const [writeText, writeBytes] = [storage.writeText.bind(storage), storage.writeBytes.bind(storage)];
+      storage.writeText = async (path, value) => (crash(), writeText(path, value));
+      storage.writeBytes = async (path, value) => (crash(), writeBytes(path, value));
+      finished = await repository.storeMap(next).then(
+        () => true,
+        () => false,
+      );
+      const loaded = await new Repository(storage).load('map', ref);
+      const isOld = JSON.stringify(loaded) === JSON.stringify(before);
+      if (!isOld) {
+        expect(loaded.grid).toEqual(next.grid);
+        expect(HeightField.fromMap(loaded).data).toEqual(field.data);
+      }
+      seen.push(isOld ? 'old' : 'new');
+      if (finished) expect(text(storage, `library/maps/${small.id}/map.json`)).not.toContain('pending');
+    }
+    expect(seen).toEqual(['old', 'new', 'new', 'new']);
+  });
+
   it('duplicates a map with its own copy of the assets', async () => {
     const { storage, repository } = setup();
     const map = createMap({ name: 'Tavern', image: null, squaresX: 2, squaresY: 2, pxPerSquare: 70 });
@@ -187,6 +241,81 @@ describe('Repository maps', () => {
     const { repository } = setup();
     const ref = await repository.importMapAsset('m1', '../evil/name?.png', new Uint8Array([0]));
     expect(ref.path).toBe('library/maps/m1/assets/.._evil_name_.png');
+  });
+
+  it('never replaces an imported file with another of the same name', async () => {
+    const { storage, repository } = setup();
+    const stored = async (name: string, byte: number) =>
+      (await repository.importMapAsset('m1', name, new Uint8Array([byte]))).path.replace('library/maps/m1/assets/', '');
+    expect(await stored('door.mp3', 1)).toBe('door.mp3');
+    expect(await stored('Door.MP3', 2)).toBe('Door-2.MP3');
+    expect(await Promise.all([stored('дверь.mp3', 3), stored('окно.mp3', 4)])).toEqual(['_.mp3', '_-2.mp3']);
+    // The same file again needs no second copy.
+    expect(await stored('door.mp3', 2)).toBe('Door-2.MP3');
+    expect(storage.files.data.get('library/maps/m1/assets/door.mp3')).toEqual(new Uint8Array([1]));
+  });
+
+  it('gives each model a folder of its own, so side files of one name stay apart', async () => {
+    const { storage, repository } = setup();
+    const chair = (byte: number) =>
+      new Map([
+        ['chair.gltf', new Uint8Array([byte])],
+        ['textures/wood.png', new Uint8Array([byte, byte])],
+      ]);
+    const first = await repository.importMapModel('m1', 'chair.gltf', chair(1));
+    const second = await repository.importMapModel('m1', 'chair.gltf', chair(2));
+    const again = await repository.importMapModel('m1', 'chair.gltf', chair(1));
+    expect(first.path).toBe('library/maps/m1/assets/models/chair/chair.gltf');
+    expect(second.path).toBe('library/maps/m1/assets/models/chair-2/chair.gltf');
+    expect(again).toEqual(first);
+    const texture = (folder: string) =>
+      storage.files.data.get(`library/maps/m1/assets/models/${folder}/textures/wood.png`);
+    expect([texture('chair'), texture('chair-2')]).toEqual([new Uint8Array([1, 1]), new Uint8Array([2, 2])]);
+  });
+
+  it('copies models in folders and region sounds along with a duplicated map', async () => {
+    const { storage, repository } = setup();
+    const map = createMap({ name: 'Cave', image: null, squaresX: 2, squaresY: 2, pxPerSquare: 70 });
+    const model = await repository.importMapModel(map.id, 'rock.glb', new Map([['rock.glb', new Uint8Array([1])]]));
+    const sound = await repository.importMapAsset(map.id, 'drip.ogg', new Uint8Array([2]));
+    const region = {
+      id: 'r1',
+      name: 'Drip',
+      kind: 'sound' as const,
+      light: null,
+      color: '#000000',
+      hiddenFromPlayers: false,
+      notes: '',
+      sound: { asset: sound, radiusFt: 20, volume: 1 },
+      polygon: [
+        { x: 0, y: 0 },
+        { x: 5, y: 0 },
+        { x: 5, y: 5 },
+      ],
+    };
+    await repository.save('map', { ...map, props: [prop(model)], regions: [region] });
+    const copy = await repository.duplicateMap({ area: 'data', id: map.id }, 'Cave copy');
+    expect(copy.props[0]!.asset).toEqual(mapAssetRef('cave-copy', 'models/rock/rock.glb'));
+    expect(copy.regions[0]!.sound!.asset).toEqual(mapAssetRef('cave-copy', 'drip.ogg'));
+    expect(storage.files.data.get(copy.props[0]!.asset.path)).toEqual(new Uint8Array([1]));
+  });
+
+  it('measures props placed before sizes were stored, and loads a map whose model is gone', async () => {
+    const { repository } = setup();
+    const map = createMap({ name: 'Hall', image: null, squaresX: 2, squaresY: 2, pxPerSquare: 70 });
+    const statue = {
+      asset: { version: '2.0' },
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      accessors: [{ min: [-1, 0, -1], max: [1, 3, 1] }],
+    };
+    const bytes = new TextEncoder().encode(JSON.stringify(statue));
+    const asset = await repository.importMapModel(map.id, 'statue.gltf', new Map([['statue.gltf', bytes]]));
+    const gone = mapAssetRef(map.id, 'gone.glb');
+    await repository.save('map', { ...map, props: [prop(asset), prop(gone), prop(asset, false)] });
+    const loaded = await repository.load('map', { area: 'data', id: map.id });
+    expect(loaded.props.map((p) => p.bounds)).toEqual([{ min: [-1, 0, -1], max: [1, 3, 1] }, undefined, undefined]);
   });
 });
 
@@ -254,7 +383,7 @@ describe('Repository campaigns and encounters', () => {
       hitDiceUsed: 2,
       inventory: { '0': { name: 'Rope', quantity: 1, equipped: false } },
       currency: { gp: 12 },
-      session: { hp: 7, tempHp: 3, slotsUsed: { '1': 2 }, deathSaves: { successes: 0, failures: 0 } },
+      session: { hp: 7, tempHp: 3, slotsUsed: { '1': 2 }, deathSaves: { successes: 0, failures: 0, stable: false } },
     };
     await repository.storePlayerSheet('saga', 'thorin', overlay);
     expect(await repository.loadPlayerSheet('saga', 'thorin')).toEqual(overlay);
@@ -305,6 +434,31 @@ describe('Repository campaigns and encounters', () => {
     await repository.saveEncounter({ ...loaded, fog: { ...loaded.fog, exploredBy: {}, revealedByDm: '' } });
     expect(files()).toEqual([`${dir}/encounter.json`]);
     expect((await repository.listEncounters('c1')).encounters.map((e) => e.name)).toEqual(['Ambush']);
+  });
+
+  it('keeps the fog of an encounter played without its map until the map is back', async () => {
+    const { storage, repository } = setup();
+    const { encounter, map } = await encounterWithFog(repository);
+    await repository.saveEncounter(encounter);
+    const explored = (await repository.loadEncounter('c1', encounter.id)).fog;
+    const mapFiles = [...storage.files.data].filter(([path]) => path.startsWith('library/maps/'));
+    await repository.remove('map', map.id);
+
+    const tracker = await repository.loadEncounter('c1', encounter.id);
+    await repository.saveEncounter({ ...tracker, round: 1 });
+    mapFiles.forEach(([path, bytes]) => storage.files.data.set(path, bytes));
+    // Still the copy loaded without the map, as Play holds it.
+    await repository.saveEncounter({ ...tracker, round: 2 });
+
+    const loaded = await repository.loadEncounter('c1', encounter.id);
+    expect(loaded.round).toBe(2);
+    expect(loaded.fog).toEqual(explored);
+    expect(loaded.fog.exploredBy.pc1).toBeTruthy();
+
+    storage.files.data.set(`library/maps/${map.id}/map.json`, '{ broken');
+    await repository.saveEncounter({ ...loaded, round: 3 });
+    mapFiles.forEach(([path, bytes]) => storage.files.data.set(path, bytes));
+    expect((await repository.loadEncounter('c1', encounter.id)).fog).toEqual(explored);
   });
 
   it('forgets fog masks of a map that was resized since, like the fog itself', async () => {

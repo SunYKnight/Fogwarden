@@ -140,17 +140,17 @@ describe('WebSocketTransport', () => {
     expect(received).toEqual([map]);
   });
 
-  it('reports connects and disconnects to connection watchers', () => {
+  it('reports connects and disconnects to link watchers', () => {
     const { transport, sockets } = player();
-    const states: boolean[] = [];
-    const stop = transport.watchConnection((open) => states.push(open));
+    const states: string[] = [];
+    const stop = transport.watchLink((state) => states.push(state));
     sockets[0]!.open();
     sockets[0]!.close();
     vi.advanceTimersToNextTimer();
     sockets[1]!.open();
     stop();
     sockets[1]!.close();
-    expect(states).toEqual([false, true, false, true]);
+    expect(states).toEqual(['closed', 'open', 'closed', 'open']);
   });
 
   it('stops reconnecting once closed, also with a retry pending', () => {
@@ -169,12 +169,35 @@ describe('WebSocketTransport', () => {
 
   it('gives up for good when the server withdraws the link', () => {
     const { transport, sockets } = player();
+    const states: string[] = [];
+    transport.watchLink((state) => states.push(state));
     sockets[0]!.open();
-    expect(transport.revoked).toBe(false);
     sockets[0]!.close(RELAY_LINK_REVOKED);
     vi.runAllTimers();
     expect(sockets).toHaveLength(1);
-    expect(transport.revoked).toBe(true);
+    expect(states).toEqual(['closed', 'open', 'revoked']);
+  });
+
+  it('tells whether a payload left', () => {
+    const { transport, sockets } = player();
+    const chat: SyncPayload = { type: 'chat', text: 'Hi', to: 'all' };
+    expect(transport.send(chat)).toBe(false);
+    sockets[0]!.open();
+    expect(transport.send(chat)).toBe(true);
+    expect(sockets[0]!.sent).toEqual([hello, message('player', chat)]);
+    sockets[0]!.close();
+    expect(transport.send(chat)).toBe(false);
+  });
+
+  it('is outdated once the DM app speaks another version, and sends it nothing more', () => {
+    const { transport, sockets, received } = player();
+    const states: string[] = [];
+    transport.watchLink((state) => states.push(state));
+    sockets[0]!.open();
+    sockets[0]!.receive(message('dm', { type: 'version' }, SYNC_PROTOCOL_VERSION + 1));
+    expect(states).toEqual(['closed', 'open', 'outdated']);
+    expect(received).toEqual([]);
+    expect(transport.send({ type: 'chat', text: 'Hi', to: 'all' })).toBe(false);
   });
 });
 
@@ -226,6 +249,15 @@ describe('ViewSocketTransport', () => {
       ['thorin', { type: 'roll', dice: '1d20', mode: 'normal', label: '' }],
     ]);
     expect(resends).toEqual([]);
+  });
+
+  it('answers a page of another version with its own version instead of ignoring it', () => {
+    const { sockets, resends } = dm();
+    sockets[0]!.open();
+    sockets[0]!.receive(status({ thorin: 1 }));
+    sockets[0]!.receive(`thorin\n${message('player', { type: 'hello' }, SYNC_PROTOCOL_VERSION - 1)}`);
+    expect(sockets[0]!.sent).toEqual([`thorin\n${message('dm', { type: 'version' })}`]);
+    expect(resends).toEqual([null]);
   });
 
   it("refuses a player's message that is no valid player message", () => {

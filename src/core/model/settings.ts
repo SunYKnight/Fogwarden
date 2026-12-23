@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { sideMaterialSchema } from './map';
 
-export const SETTINGS_SCHEMA_VERSION = 15;
+export const SETTINGS_SCHEMA_VERSION = 16;
 
 /** View of all player characters together; any other view is one player character's combatant id. */
 export const PARTY_VIEW = 'party';
@@ -36,7 +36,7 @@ export function defaultOnboarding(): Onboarding {
 export const remoteSettingsSchema = z.object({
   /** Relay base URL, e.g. `https://fogwarden.example.org`; empty until set up. */
   url: z.string(),
-  /** Secret the install script created; authenticates this app as the DM. */
+  /** Secret the install script created; authenticates this app as the DM. Stored in `Secrets`, not in the file. */
   dmKey: z.string(),
   /** Inputs of the install script and the SSH deploy; passwords are never stored. */
   setup: z.object({
@@ -68,7 +68,7 @@ export function defaultRemoteSettings(): RemoteSettings {
 }
 
 export const playerLinksSchema = z.object({
-  /** Key the link tokens are derived from; empty until the app first needs links. */
+  /** Key the link tokens are derived from; empty until the app first needs links. Stored in `Secrets`. */
   secret: z.string(),
   /** How often each view's link was replaced, by view; a view missing here was never replaced. */
   rotations: z.record(z.string(), z.number().int().nonnegative()),
@@ -144,7 +144,7 @@ export const TEXTURE_SIZES_PX = [1024, 2048, 4096] as const;
 export const SHADOW_MAP_SIZES_PX = [256, 512, 1024] as const;
 
 export const graphicsSettingsSchema = z.object({
-  /** Map lights casting shadows; each one renders six depth maps a frame. */
+  /** Map lights casting shadows; each renders six depth maps when lights or casters change. */
   shadowedLights: z.number().int().min(0).max(8),
   /** Fraction of the device pixel ratio the 3D views render at. */
   resolutionScale: z.number().min(0.5).max(1),
@@ -226,6 +226,24 @@ export const settingsSchema = z.object({
   importedWalls: sideMaterialSchema.optional(),
 });
 export type Settings = z.infer<typeof settingsSchema>;
+
+/** `settings.json`: the settings without the secrets, as the data folder may be shared or read by a remote DM. */
+export const settingsFileSchema = settingsSchema.extend({
+  remote: remoteSettingsSchema.omit({ dmKey: true }),
+  playerLinks: playerLinksSchema.omit({ secret: true }),
+});
+export type SettingsFile = z.infer<typeof settingsFileSchema>;
+
+/** Secrets of this computer; they stay outside the data folder (`Storage.secrets`). */
+export const secretsSchema = z.object({
+  schema: z.literal('secrets'),
+  version: z.literal(1),
+  /** `playerLinks.secret` */
+  linkSecret: z.string(),
+  /** `remote.dmKey` */
+  dmKey: z.string(),
+});
+export type Secrets = z.infer<typeof secretsSchema>;
 
 export function defaultSettings(): Settings {
   return {

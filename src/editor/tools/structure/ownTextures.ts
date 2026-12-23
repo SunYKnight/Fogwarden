@@ -45,12 +45,13 @@ async function fittedPicture(file: File): Promise<{ name: string; bytes: Uint8Ar
 /** Copies the picture into the open map's assets, so it travels with the map, and lists it as a texture. */
 async function importTexture(file: File): Promise<MapTexture> {
   const map = editorMap();
-  const id = newId();
   const picture = await fittedPicture(file);
-  // The id part keeps two pictures of one name, or the battlemap, apart.
-  const fileName = `texture-${id.slice(-6).toLowerCase()}-${picture.name}`;
-  const asset = await useAppStore.getState().repository.importMapAsset(map.id, fileName, picture.bytes);
-  const texture: MapTexture = { id, name: mediaTitle(file.name), asset, sizeFt: DEFAULT_SIZE_FT, tint: '#ffffff' };
+  const asset = await useAppStore.getState().repository.importMapAsset(map.id, picture.name, picture.bytes);
+  if (editorMap().id !== map.id) {
+    throw new Error('Another map was opened while the texture was copied; import it again');
+  }
+  const name = mediaTitle(file.name);
+  const texture: MapTexture = { id: newId(), name, asset, sizeFt: DEFAULT_SIZE_FT, tint: '#ffffff' };
   useEditorStore.getState().edit('Import texture', (d) => {
     d.textures = [...(d.textures ?? []), texture];
   });

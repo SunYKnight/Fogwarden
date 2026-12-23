@@ -1,4 +1,5 @@
 import { sheetEditTarget, type PlayerChange } from '@/core/model';
+import type { PlayerWaitingEdit } from '@/sync/protocol';
 
 /**
  * Sheet edits and own conditions sent in 'approve' mode that the DM has not answered for good, by
@@ -16,6 +17,19 @@ function editValue(edit: PlayerChange): string {
 /** `waiting` with `edit`, asked for while the DM's sheet showed `confirmed` (the same value as an edit). */
 export function addWaitingEdit(waiting: WaitingEdits, edit: PlayerChange, confirmed: PlayerChange): WaitingEdits {
   return { ...waiting, [sheetEditTarget(edit)]: { edit, from: editValue(confirmed) } };
+}
+
+/** The waiting edits as the DM's queue lists them; what is not in it was answered while this page was away. */
+export function waitingEditsOf(queue: readonly PlayerWaitingEdit[]): WaitingEdits {
+  return Object.fromEntries(
+    queue.map(({ edit, before }) => {
+      const value = JSON.parse(before) as unknown;
+      // The DM also compares the stable flag, which the player's fields lack.
+      const saves = value as { successes: number; failures: number };
+      const from = edit.field === 'deathSaves' ? [saves.successes, saves.failures] : value;
+      return [sheetEditTarget(edit), { edit, from: JSON.stringify(from) }];
+    }),
+  );
 }
 
 /** `waiting` without the edit of `settled`'s value: the DM accepted, declined, refused or took it back. */

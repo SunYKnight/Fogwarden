@@ -13,6 +13,7 @@ import { usePlayerViewStore } from '@/sync/playerViewStore';
 import type { PlayerFog } from '@/sync/protocol';
 import { usePlayerStore } from '@/ui/player/playerStore';
 import { combatantTypeIcon } from './creatureLookup';
+import { useEncounterFields } from './encounterFields';
 import { useEncounterUi } from './encounterUiStore';
 
 export interface ViewAsChoice {
@@ -24,14 +25,17 @@ export interface ViewAsChoice {
 /** Whose player view the DM canvas shows: null for the DM's own view. */
 export const useViewAsStore = create<{ subject: string | null }>(() => ({ subject: null }));
 
+/** What decides which views there are; the fog, log and chat do not. */
+type WithCombatants = Pick<Encounter, 'combatants'>;
+
 /** The views a player link can have in `encounter`: the party and each character shown to players. */
-export function viewAsChoices(encounter: Encounter): ViewAsChoice[] {
+export function viewAsChoices(encounter: WithCombatants): ViewAsChoice[] {
   const characters = encounter.combatants.filter((c) => ownCharacter(encounter, c.id) === c);
   return [{ id: PARTY_VIEW, name: 'Party' }, ...characters.map((c) => ({ id: c.id, name: c.name }))];
 }
 
 /** `subject` while `encounter` still offers it; a removed or hidden character falls back to the DM view. */
-export function viewAsChoice(encounter: Encounter | null, subject: string | null): ViewAsChoice | null {
+export function viewAsChoice(encounter: WithCombatants | null, subject: string | null): ViewAsChoice | null {
   return (encounter && subject !== null && viewAsChoices(encounter).find((c) => c.id === subject)) || null;
 }
 
@@ -42,7 +46,7 @@ export function viewAsFog(subject: string, fog: FogCells | null, sources: FogSou
 
 /** The view the DM canvas shows now: null for the DM's own view. */
 export function useViewAs(): ViewAsChoice | null {
-  const encounter = useEncounterStore((s) => s.encounter);
+  const encounter = useEncounterFields('combatants');
   const subject = useViewAsStore((s) => s.subject);
   return useMemo(() => viewAsChoice(encounter, subject), [encounter, subject]);
 }
@@ -69,7 +73,8 @@ export function viewingAs(): boolean {
  */
 export function useViewAsFeed(view: ViewAsChoice | null, map: BattleMap): BattleMap {
   const subject = view?.id ?? null;
-  const encounter = useEncounterStore((s) => s.encounter);
+  // The DM's own view needs none of it and stays still while fog is written.
+  const encounter = useEncounterStore((s) => (subject === null ? null : s.encounter));
   const fog = useFogViewStore((s) => s.fog);
   const sources = useFogViewStore((s) => s.sources);
   const listings = useLibraryStore((s) => s.listings);

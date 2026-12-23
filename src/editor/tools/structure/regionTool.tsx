@@ -1,18 +1,27 @@
 import { create } from 'zustand';
 import { newId, type Region } from '@/core/model';
+import { useEditorStore } from '@/state/editorStore';
 import type { EditorTool } from '../../tool';
 import { addItem } from './documentEdits';
 import { DraftControls, DraftOverlay, draftPointer, resetDraft, useDraftKeys, type DraftActions } from './drafting';
 import { REGION_COLORS, RegionFields, type RegionTemplate } from './propertyFields';
 
 // The default kind is a dark area: the most common region on dungeon maps.
-const useRegionTemplate = create<RegionTemplate>(() => ({
+export const useRegionTemplate = create<RegionTemplate>(() => ({
   kind: 'light',
   light: 'darkness',
   color: REGION_COLORS.light,
   hiddenFromPlayers: false,
   sound: null,
 }));
+
+// The sound file lies in the assets of the map it was picked for.
+useEditorStore.subscribe((state, previous) => {
+  const { sound } = useRegionTemplate.getState();
+  if (state.map?.id !== previous.map?.id && sound) {
+    useRegionTemplate.setState({ sound: { ...sound, asset: null } });
+  }
+});
 
 const REGION_DRAFT: DraftActions = {
   minPoints: 3,

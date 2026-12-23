@@ -8,21 +8,21 @@ export type CombatPhase = 'setup' | 'combat' | 'wrapup';
 /** The phases in the order a fight runs, with the names the DM reads. */
 export const COMBAT_PHASES: Record<CombatPhase, string> = { setup: 'Set up', combat: 'Combat', wrapup: 'Wrap up' };
 
-/** The phase of `encounter`; `ending`: the DM is ending combat (the End combat dialog is open). */
-export function combatPhase(encounter: Encounter, ending: boolean): CombatPhase {
+/** The phase of a fight in `round`; `ending`: the DM is ending combat (the End combat dialog is open). */
+export function combatPhase(round: number, ending: boolean): CombatPhase {
   let phase: CombatPhase = 'setup';
   if (ending) {
     phase = 'wrapup';
-  } else if (encounter.round > 0) {
+  } else if (round > 0) {
     phase = 'combat';
   }
   return phase;
 }
 
 /** The one phase every part of Play shows: the header stepper and the Encounter tab. */
-export function useCombatPhase(encounter: Encounter): CombatPhase {
+export function useCombatPhase(round: number): CombatPhase {
   return combatPhase(
-    encounter,
+    round,
     useEncounterUi((s) => s.endCombatOpen),
   );
 }
@@ -40,7 +40,7 @@ const ROUND_LINE = /^Round (\d+):/;
 const isEnd = (e: LogEntry) => e.kind === 'turn' && e.text === COMBAT_ENDED_TEXT;
 
 /** The fight the DM ended last, read from the log; null before the first one ends and while the next one runs. */
-export function lastFight(encounter: Encounter): LastFight | null {
+export function lastFight(encounter: Pick<Encounter, 'log' | 'round'>): LastFight | null {
   const { log } = encounter;
   const end = log.findLastIndex(isEnd);
   const start = log.slice(0, Math.max(0, end)).findLastIndex(isEnd);

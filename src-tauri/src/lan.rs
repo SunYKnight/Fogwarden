@@ -4,7 +4,8 @@
 //! `/asset/{area}/{path}` (map images and models), `/ws` (sync relay),
 //! `PUT /api/player-upload/{name}` (a player's picture for the DM).
 //! Every route except the bundle needs a token in `?token=`; asset requests
-//! may carry it in the cookie the player page sets instead. Player tokens are
+//! may carry it in the cookie the player page sets instead. The text files of
+//! the bundle go out compressed to clients that take gzip. Player tokens are
 //! the keys of the links map (token → view) the DM app sets; the per-start
 //! DM token only counts from loopback.
 //!
@@ -17,39 +18,45 @@
 //!
 //! A remote DM (a second device of the DM on the LAN, token in the links map
 //! under the reserved view `@dm`) gets the DM page (`/dm.html`), the DM's
-//! files through `/dm/storage/*` and a socket to the DM app: DM frames
+//! files through `/dm/storage/*` (never the version history, whose old
+//! settings files may hold secrets) and a socket to the DM app: DM frames
 //! `@dm\n<message>` reach every remote DM as `<message>`, a remote DM's
 //! message reaches the DM as `@dm\n<message>`, and `@dm-count\n<n>` tells
 //! the DM how many remote DMs are connected.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
-use std::io::SeekFrom;
+use std::io::{SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
-use axum::extract::DefaultBodyLimit;
+use axum::body::to_bytes;
 use axum::extract::ws::{close_code, CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path as UrlPath, Query, State as Shared};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::Router;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, State};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::{watch, Mutex};
 use tokio::task::JoinHandle;
+use tokio::time::MissedTickBehavior;
 use tokio_util::io::ReaderStream;
 
 use crate::frontend;
 use crate::history;
+use crate::secrets;
 use crate::storage::{self, Area, StorageError, StorageState};
 
 const PLAYER_PAGE: &str = "player.html";
@@ -67,12 +74,18 @@ const REMOTE_DM_MESSAGE_LIMIT: usize = 8 * 1024 * 1024;
 // Map pictures and packs a remote DM imports go through one write.
 const REMOTE_DM_WRITE_LIMIT: usize = 512 * 1024 * 1024;
 // The longest note, each character escaped to six bytes, and its envelope
-// fit (`server/relayServer.ts` has the same).
+// fit (`server/sockets.ts` has the same).
 const PLAYER_MESSAGE_LIMIT: usize = 128 * 1024;
 // A player may send this many messages at once, then one per
-// `PLAYER_REFILL`; more are dropped (`server/relayServer.ts` does the same).
+// `PLAYER_REFILL`; more are dropped. Counted per link, as one link can open
+// many sockets (`server/links.ts` does the same).
 const PLAYER_BURST: f64 = 10.0;
 const PLAYER_REFILL: Duration = Duration::from_millis(500);
+// Room for a player's devices and tabs (`server/sockets.ts` has the same).
+const SOCKETS_PER_LINK: usize = 8;
+// A phone that vanished never closes its socket; an unanswered ping finds it
+// (`server/sockets.ts` pings as often).
+const HEARTBEAT: Duration = Duration::from_secs(30);
 // Same limits as `playerMessageSchema` in `src/sync/protocol.ts`.
 const PARTY_VIEW: &str = "party";
 const MAX_COORDINATE_FT: f64 = 1_000_000.0;
@@ -149,7 +162,9 @@ fn internal_error(error: impl std::fmt::Display) -> HttpError {
 
 /// What the server needs from the app; tests run it without Tauri.
 trait LanHost: Send + Sync + 'static {
-    fn area_root(&self, area: Area) -> Result<PathBuf, LanError>;
+    fn area_root(&self, area: Area) -> Result<PathBuf, StorageError>;
+    /// True while no remote DM may touch files; read for as long as one does.
+    fn remote_pause(&self) -> Arc<RwLock<bool>>;
     /// File of the built frontend by '/'-separated path below `dist/`.
     fn frontend_file(&self, path: &str) -> Option<(Vec<u8>, String)>;
 }
@@ -157,8 +172,12 @@ trait LanHost: Send + Sync + 'static {
 struct AppHost(AppHandle);
 
 impl LanHost for AppHost {
-    fn area_root(&self, area: Area) -> Result<PathBuf, LanError> {
-        Ok(self.0.state::<StorageState>().root(area)?)
+    fn area_root(&self, area: Area) -> Result<PathBuf, StorageError> {
+        self.0.state::<StorageState>().root(area)
+    }
+
+    fn remote_pause(&self) -> Arc<RwLock<bool>> {
+        self.0.state::<StorageState>().remote_pause()
     }
 
     fn frontend_file(&self, path: &str) -> Option<(Vec<u8>, String)> {
@@ -422,7 +441,32 @@ struct Hub {
     players: watch::Sender<PlayerCounts>,
     remote_dms: watch::Sender<usize>,
     uploads: std::sync::Mutex<Uploads>,
+    sockets: std::sync::Mutex<HashMap<String, LinkSockets>>,
+    /// Compressed text files of the bundle by the hash of their content.
+    gzipped: std::sync::Mutex<HashMap<[u8; 32], Bytes>>,
+    /// Time between two pings.
+    heartbeat: Duration,
     shutdown: watch::Receiver<bool>,
+}
+
+/// Open sockets of one player link and the messages they may send together.
+struct LinkSockets {
+    open: usize,
+    rate: RateLimit,
+}
+
+/// One of a link's `SOCKETS_PER_LINK` sockets; dropping it frees the place.
+struct SocketPlace {
+    hub: Arc<Hub>,
+    token: String,
+}
+
+impl Drop for SocketPlace {
+    fn drop(&mut self) {
+        if let Some(sockets) = self.hub.sockets().get_mut(&self.token) {
+            sockets.open -= 1;
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -470,6 +514,54 @@ impl Hub {
         self.uploads.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn sockets(&self) -> std::sync::MutexGuard<'_, HashMap<String, LinkSockets>> {
+        self.sockets.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A place for one more socket of the player link `token`.
+    fn take_place(self: &Arc<Self>, token: &str) -> Result<SocketPlace, HttpError> {
+        let mut sockets = self.sockets();
+        let link = sockets.entry(token.to_owned()).or_insert_with(|| LinkSockets {
+            open: 0,
+            rate: RateLimit::new(Instant::now()),
+        });
+        if link.open < SOCKETS_PER_LINK {
+            link.open += 1;
+            Ok(SocketPlace {
+                hub: self.clone(),
+                token: token.to_owned(),
+            })
+        } else {
+            let text = format!("this link has {SOCKETS_PER_LINK} open pages already");
+            Err(HttpError(StatusCode::TOO_MANY_REQUESTS, text))
+        }
+    }
+
+    /// True while the player link `token` stays within its message rate.
+    fn may_send(&self, token: &str) -> bool {
+        self.sockets()
+            .get_mut(token)
+            .is_some_and(|link| link.rate.take(Instant::now()))
+    }
+
+    /// `bytes` as gzip, compressed once per content.
+    fn gzip(&self, bytes: &[u8]) -> std::io::Result<Bytes> {
+        // Held while compressing, so requests at the same time wait for the
+        // first one's result.
+        let mut gzipped = self.gzipped.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key: [u8; 32] = Sha256::digest(bytes).into();
+        match gzipped.get(&key) {
+            Some(body) => Ok(body.clone()),
+            None => {
+                let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+                encoder.write_all(bytes)?;
+                let body = Bytes::from(encoder.finish()?);
+                gzipped.insert(key, body.clone());
+                Ok(body)
+            }
+        }
+    }
+
     // A send without receivers only means nobody is connected right now:
     // players resend `hello` on connect and the DM resends on reconnect, and
     // a connecting DM gets the current status first.
@@ -504,6 +596,9 @@ impl Hub {
             uploads.views = upload_views.into_iter().collect();
             uploads.rates.retain(|token, _| links.contains_key(token));
         }
+        // Places still taken belong to sockets about to be kicked.
+        self.sockets()
+            .retain(|token, link| link.open > 0 || links.contains_key(token));
         self.links.send_replace(links);
         let _ = self.to_dm.send(status(&self.players.borrow()));
     }
@@ -633,7 +728,7 @@ impl Hub {
         }
     }
 
-    fn incoming(&self, role: &Role, text: Utf8Bytes, rate: &mut RateLimit) -> Next {
+    fn incoming(&self, role: &Role, text: Utf8Bytes) -> Next {
         match role {
             Role::Dm => match remote_dm_frame(&text) {
                 Some(message) => {
@@ -655,7 +750,7 @@ impl Hub {
             }
             Role::Player(viewer) => match rebuild_player_message(&viewer.view, text.as_str()) {
                 Some(message) => {
-                    if rate.take(Instant::now()) {
+                    if self.may_send(&viewer.token) {
                         let _ = self.to_dm.send(message);
                     }
                     Next::Stay
@@ -666,7 +761,7 @@ impl Hub {
     }
 }
 
-/// Token bucket of one player socket or of one link's uploads.
+/// Token bucket of one link's messages or uploads.
 struct RateLimit {
     tokens: f64,
     at: Instant,
@@ -970,14 +1065,59 @@ fn asset_file(root: &Path, path: &str, documents: bool) -> Result<(PathBuf, &'st
     }
 }
 
-fn frontend_response(hub: &Hub, path: &str) -> Result<Response, HttpError> {
+// Mirrors `acceptsGzip` in `server/http.ts`.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|entry| {
+            let mut parts = entry.split(';').map(str::trim);
+            let gzip = parts.next().is_some_and(|coding| coding.eq_ignore_ascii_case("gzip"));
+            let weight = parts.find_map(|part| part.strip_prefix("q=").or_else(|| part.strip_prefix("Q=")));
+            gzip && weight.is_none_or(|q| q.parse::<f32>().is_ok_and(|q| q > 0.0))
+        })
+}
+
+/// Text formats of the bundle; pictures, fonts and models are compressed already.
+fn compressible(mime: &str) -> bool {
+    let essence = mime.split(';').next().unwrap_or_default().trim();
+    matches!(
+        essence,
+        "text/html" | "text/css" | "text/javascript" | "application/javascript" | "application/json"
+    )
+}
+
+fn frontend_file(hub: &Hub, path: &str, gzip: bool) -> Result<Response, HttpError> {
     let (bytes, mime) = hub.host.frontend_file(path).ok_or_else(|| {
         HttpError(
             StatusCode::NOT_FOUND,
             format!("{path} is missing from the player bundle; run `pnpm build`"),
         )
     })?;
-    Ok(([(header::CONTENT_TYPE, mime)], bytes).into_response())
+    let text = compressible(&mime);
+    let mut response = if text && gzip {
+        let body = hub.gzip(&bytes).map_err(internal_error)?;
+        ([(header::CONTENT_ENCODING, "gzip")], body).into_response()
+    } else {
+        bytes.into_response()
+    };
+    let mime = HeaderValue::from_str(&mime).map_err(internal_error)?;
+    response.headers_mut().insert(header::CONTENT_TYPE, mime);
+    if text {
+        let vary = HeaderValue::from_static("accept-encoding");
+        response.headers_mut().insert(header::VARY, vary);
+    }
+    Ok(response)
+}
+
+// Reading and compressing a chunk takes too long for the async threads.
+async fn frontend_response(hub: Arc<Hub>, path: String, headers: &HeaderMap) -> Result<Response, HttpError> {
+    let gzip = accepts_gzip(headers);
+    tokio::task::spawn_blocking(move || frontend_file(&hub, &path, gzip))
+        .await
+        .map_err(internal_error)?
 }
 
 // Models load their .bin and textures by relative URL, which drops the query;
@@ -991,8 +1131,13 @@ fn cookie_token<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
 }
 
-fn page_with_cookie(hub: &Hub, page: &str, cookie: &str) -> Result<Response, HttpError> {
-    let mut response = frontend_response(hub, page)?;
+async fn page_with_cookie(
+    hub: Arc<Hub>,
+    page: &str,
+    cookie: &str,
+    headers: &HeaderMap,
+) -> Result<Response, HttpError> {
+    let mut response = frontend_response(hub, page.to_owned(), headers).await?;
     response.headers_mut().insert(
         header::SET_COOKIE,
         HeaderValue::from_str(cookie).map_err(internal_error)?,
@@ -1004,12 +1149,13 @@ async fn player_page(
     Shared(hub): Shared<Arc<Hub>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(auth): Query<Auth>,
+    headers: HeaderMap,
 ) -> Result<Response, HttpError> {
     if let Role::RemoteDm(_) = hub.authorize(&hub.links.borrow(), &auth.token, peer)? {
         return Err(HttpError(StatusCode::FORBIDDEN, "the DM link opens /dm.html".into()));
     }
     let cookie = format!("{TOKEN_COOKIE}={}; Path=/asset; HttpOnly; SameSite=Strict", auth.token);
-    page_with_cookie(&hub, PLAYER_PAGE, &cookie)
+    page_with_cookie(hub, PLAYER_PAGE, &cookie, &headers).await
 }
 
 // The same page as the desktop's DM window; the app sees the token in the URL
@@ -1018,20 +1164,25 @@ async fn dm_page(
     Shared(hub): Shared<Arc<Hub>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(auth): Query<Auth>,
+    headers: HeaderMap,
 ) -> Result<Response, HttpError> {
     match hub.authorize(&hub.links.borrow(), &auth.token, peer)? {
         Role::RemoteDm(_) => Ok(()),
         Role::Player(_) | Role::Dm => Err(HttpError(StatusCode::FORBIDDEN, "not a DM link".into())),
     }?;
     let cookie = format!("{DM_COOKIE}={}; Path=/; HttpOnly; SameSite=Strict", auth.token);
-    page_with_cookie(&hub, DM_PAGE, &cookie)
+    page_with_cookie(hub, DM_PAGE, &cookie, &headers).await
 }
 
 // Vite's hashed chunks are app code without user data, and the browser
 // requests them without the token.
-async fn bundle_file(Shared(hub): Shared<Arc<Hub>>, UrlPath(file): UrlPath<String>) -> Result<Response, HttpError> {
+async fn bundle_file(
+    Shared(hub): Shared<Arc<Hub>>,
+    UrlPath(file): UrlPath<String>,
+    headers: HeaderMap,
+) -> Result<Response, HttpError> {
     storage::resolve(Path::new(BUNDLE_DIR), &file).map_err(|e| HttpError(StatusCode::BAD_REQUEST, e.to_string()))?;
-    frontend_response(&hub, &format!("{BUNDLE_DIR}/{file}"))
+    frontend_response(hub, format!("{BUNDLE_DIR}/{file}"), &headers).await
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1044,7 +1195,7 @@ enum ByteRange {
 
 // Safari plays audio and video only with byte ranges. One `bytes=` range is
 // served, several get the whole file; mirrors `byteRange` in
-// `server/relayServer.ts`.
+// `server/http.ts`.
 fn byte_range(header: Option<&str>, size: u64) -> ByteRange {
     let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
     // Only overflow fails here: such numbers lie beyond any file.
@@ -1135,11 +1286,15 @@ async fn socket(
     // Subscribing before the handshake completes means a client never misses
     // a message sent right after it connected.
     let response = match role {
-        Role::Player(_) => {
+        Role::Player(ref viewer) => {
+            let place = hub.take_place(&viewer.token)?;
             let outgoing = hub.to_players.subscribe();
             upgrade
                 .max_message_size(PLAYER_MESSAGE_LIMIT)
-                .on_upgrade(move |socket| session(hub, role, socket, outgoing, links, Vec::new()))
+                .on_upgrade(async move |socket| {
+                    session(hub, role, socket, outgoing, links, Vec::new()).await;
+                    drop(place);
+                })
         }
         Role::Dm => {
             let (outgoing, greeting) = hub.dm_subscribe();
@@ -1171,6 +1326,14 @@ async fn session<T: Outgoing>(
     }
 }
 
+// A client that vanished while the network buffers are full never takes the
+// frame; the ping after it would wait forever too.
+async fn send(hub: &Hub, socket: &mut WebSocket, message: Message) -> Result<(), axum::Error> {
+    tokio::time::timeout(hub.heartbeat * 2, socket.send(message))
+        .await
+        .map_err(axum::Error::new)?
+}
+
 async fn relay<T: Outgoing>(
     hub: &Hub,
     role: &Role,
@@ -1180,37 +1343,55 @@ async fn relay<T: Outgoing>(
     greeting: Vec<Utf8Bytes>,
 ) -> Result<(), axum::Error> {
     for text in greeting {
-        socket.send(Message::Text(text)).await?;
+        send(hub, &mut socket, Message::Text(text)).await?;
     }
     let mut shutdown = hub.shutdown.clone();
-    let mut rate = RateLimit::new(Instant::now());
+    let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + hub.heartbeat, hub.heartbeat);
+    // After a long send the client still gets the whole time to answer.
+    heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut alive = true;
     let mut next = Next::Stay;
     while matches!(next, Next::Stay) {
         next = tokio::select! {
-            message = outgoing.recv() => match message {
-                Ok(item) => {
-                    if let Some(text) = item.text_for(role) {
-                        socket.send(Message::Text(text)).await?;
-                    }
-                    Next::Stay
-                }
-                Err(RecvError::Lagged(_)) => Next::Kick(close_code::AGAIN, "fell behind, reconnect"),
-                Err(RecvError::Closed) => Next::Kick(close_code::AWAY, "server stopped"),
-            },
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(text))) => hub.incoming(role, text, &mut rate),
-                Some(Ok(Message::Binary(_))) => Next::Kick(close_code::UNSUPPORTED, "text messages only"),
-                Some(Ok(Message::Close(_))) | None => Next::Leave,
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => Next::Stay,
-                Some(Err(error)) => Err(error)?,
-            },
+            // In this order, so an answer that waits while a tick is due
+            // still counts.
+            biased;
+            _ = shutdown.changed() => Next::Kick(close_code::AWAY, "server stopped"),
             changed = links.changed() => match changed {
                 Ok(()) => role.link_check(&links.borrow_and_update()),
                 // The links sender lives in the hub, so it is gone only
                 // once the server is.
                 Err(_) => Next::Kick(close_code::AWAY, "server stopped"),
             },
-            _ = shutdown.changed() => Next::Kick(close_code::AWAY, "server stopped"),
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Text(text))) => hub.incoming(role, text),
+                Some(Ok(Message::Binary(_))) => Next::Kick(close_code::UNSUPPORTED, "text messages only"),
+                Some(Ok(Message::Close(_))) | None => Next::Leave,
+                Some(Ok(Message::Pong(_))) => {
+                    alive = true;
+                    Next::Stay
+                }
+                Some(Ok(Message::Ping(_))) => Next::Stay,
+                Some(Err(error)) => Err(error)?,
+            },
+            message = outgoing.recv() => match message {
+                Ok(item) => {
+                    if let Some(text) = item.text_for(role) {
+                        send(hub, &mut socket, Message::Text(text)).await?;
+                    }
+                    Next::Stay
+                }
+                Err(RecvError::Lagged(_)) => Next::Kick(close_code::AGAIN, "fell behind, reconnect"),
+                Err(RecvError::Closed) => Next::Kick(close_code::AWAY, "server stopped"),
+            },
+            _ = heartbeat.tick() => {
+                if std::mem::take(&mut alive) {
+                    send(hub, &mut socket, Message::Ping(Bytes::new())).await?;
+                    Next::Stay
+                } else {
+                    Next::Leave
+                }
+            }
         };
     }
     if let Next::Kick(code, reason) = next {
@@ -1218,9 +1399,17 @@ async fn relay<T: Outgoing>(
             code,
             reason: reason.into(),
         };
-        socket.send(Message::Close(Some(frame))).await?;
+        send(hub, &mut socket, Message::Close(Some(frame))).await?;
     }
     Ok(())
+}
+
+fn declared_length(headers: &HeaderMap) -> usize {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_default()
 }
 
 // Streamed to `file` with only the first bytes looked at: a picture over
@@ -1232,12 +1421,7 @@ async fn receive_picture(headers: &HeaderMap, body: Body, file: &Path) -> Result
         HttpError(StatusCode::PAYLOAD_TOO_LARGE, text)
     };
     let not_picture = || HttpError(StatusCode::UNSUPPORTED_MEDIA_TYPE, "only PNG, JPEG and WebP pictures".into());
-    let declared = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or_default();
-    if declared > PLAYER_UPLOAD_MAX_BYTES {
+    if declared_length(headers) > PLAYER_UPLOAD_MAX_BYTES {
         return Err(too_large());
     }
     if let Some(dir) = file.parent() {
@@ -1286,19 +1470,42 @@ async fn player_upload(
     Ok((StatusCode::CREATED, [(header::CONTENT_TYPE, "application/json")], answer).into_response())
 }
 
-// File work blocks; a refused path or a missing file is the caller's error.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, StorageError> + Send + 'static,
+/// Runs a remote DM's file work, which blocks; a refused path or a missing file is the caller's error. The storage
+/// roots are looked up inside, as the desktop may be changing them.
+async fn file_work<T: Send + 'static>(
+    hub: Arc<Hub>,
+    work: impl FnOnce(&dyn LanHost) -> Result<T, StorageError> + Send + 'static,
 ) -> Result<T, HttpError> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(internal_error)?
-        .map_err(|e| HttpError(StatusCode::BAD_REQUEST, e.to_string()))
+    let locked_work = move || {
+        let pause = hub.host.remote_pause();
+        let paused = pause.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *paused {
+            let text = "The desktop app is changing its data folder; try again in a moment";
+            Err(HttpError(StatusCode::SERVICE_UNAVAILABLE, text.into()))
+        } else {
+            work(hub.host.as_ref()).map_err(|e| HttpError(StatusCode::BAD_REQUEST, e.to_string()))
+        }
+    };
+    tokio::task::spawn_blocking(locked_work).await.map_err(internal_error)?
 }
 
 fn json_response(value: &impl Serialize) -> Result<Response, HttpError> {
     let text = serde_json::to_string(value).map_err(internal_error)?;
     Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], text).into_response())
+}
+
+/// Where the path `path` a remote DM names really leads, relative to `root`; refuses the version history, however
+/// it is spelled.
+fn outside_history(root: &Path, path: &str) -> Result<PathBuf, StorageError> {
+    let real = storage::real_path(&storage::resolve(root, path)?)?;
+    let real_root = storage::real_path(root)?;
+    // A link the user placed in the data folder may lead out of it.
+    let relative = real.strip_prefix(&real_root).unwrap_or(&real);
+    if history::in_history(relative) || history::in_history(Path::new(path)) {
+        Err(StorageError(format!("the version history stays on the desktop: {path}")))
+    } else {
+        Ok(relative.to_owned())
+    }
 }
 
 async fn dm_roots(
@@ -1322,24 +1529,42 @@ async fn dm_read(
     headers: HeaderMap,
 ) -> Result<Response, HttpError> {
     hub.remote_dm(&query, &headers, peer)?;
-    let root = hub.area_root(query.area()?)?;
-    let bytes = blocking(move || storage::read_bytes(&root, &query.path)).await?;
+    let area = query.area()?;
+    let read = move |host: &dyn LanHost| {
+        let root = host.area_root(area)?;
+        outside_history(&root, &query.path)?;
+        storage::read_bytes(&root, &query.path)
+    };
+    let bytes = file_work(hub, read).await?;
     let fixed = [(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "no-store")];
     Ok((fixed, bytes).into_response())
 }
 
 // Through `write_data` like the desktop's writes: the version history keeps
-// what a write replaces and refuses writes into itself.
+// what a write replaces. The body is read only once the link is checked:
+// anyone on the network may send one.
 async fn dm_write(
     Shared(hub): Shared<Arc<Hub>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Query(query): Query<StorageQuery>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<Response, HttpError> {
     hub.remote_dm(&query, &headers, peer)?;
-    let root = hub.area_root(Area::Data)?;
-    blocking(move || storage::write_data(&root, &query.path, &body)).await?;
+    let too_large = |_| {
+        let text = format!("files may have at most {REMOTE_DM_WRITE_LIMIT} bytes");
+        HttpError(StatusCode::PAYLOAD_TOO_LARGE, text)
+    };
+    if declared_length(&headers) > REMOTE_DM_WRITE_LIMIT {
+        Err(too_large(()))?;
+    }
+    let bytes = to_bytes(body, REMOTE_DM_WRITE_LIMIT).await.map_err(|_| too_large(()))?;
+    let write = move |host: &dyn LanHost| {
+        let root = host.area_root(Area::Data)?;
+        outside_history(&root, &query.path)?;
+        storage::write_data(&root, &query.path, &bytes)
+    };
+    file_work(hub, write).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -1350,8 +1575,13 @@ async fn dm_list(
     headers: HeaderMap,
 ) -> Result<Response, HttpError> {
     hub.remote_dm(&query, &headers, peer)?;
-    let root = hub.area_root(query.area()?)?;
-    json_response(&blocking(move || storage::list_area(&root, &query.path)).await?)
+    let area = query.area()?;
+    let list = move |host: &dyn LanHost| {
+        let root = host.area_root(area)?;
+        outside_history(&root, &query.path)?;
+        storage::list_area(&root, &query.path)
+    };
+    json_response(&file_work(hub, list).await?)
 }
 
 async fn dm_exists(
@@ -1361,8 +1591,13 @@ async fn dm_exists(
     headers: HeaderMap,
 ) -> Result<Response, HttpError> {
     hub.remote_dm(&query, &headers, peer)?;
-    let root = hub.area_root(query.area()?)?;
-    json_response(&blocking(move || storage::exists(&root, &query.path)).await?)
+    let area = query.area()?;
+    let exists = move |host: &dyn LanHost| {
+        let root = host.area_root(area)?;
+        outside_history(&root, &query.path)?;
+        storage::exists(&root, &query.path)
+    };
+    json_response(&file_work(hub, exists).await?)
 }
 
 async fn dm_remove(
@@ -1372,8 +1607,12 @@ async fn dm_remove(
     headers: HeaderMap,
 ) -> Result<Response, HttpError> {
     hub.remote_dm(&query, &headers, peer)?;
-    let root = hub.area_root(Area::Data)?;
-    blocking(move || storage::remove_data(&root, &query.path)).await?;
+    let remove = move |host: &dyn LanHost| {
+        let root = host.area_root(Area::Data)?;
+        outside_history(&root, &query.path)?;
+        storage::remove_data(&root, &query.path)
+    };
+    file_work(hub, remove).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -1384,8 +1623,17 @@ async fn dm_copy(
     headers: HeaderMap,
 ) -> Result<Response, HttpError> {
     hub.remote_dm(&query, &headers, peer)?;
-    let (source, data) = (hub.area_root(query.area()?)?, hub.area_root(Area::Data)?);
-    blocking(move || storage::copy_into_data(&source, &data, &query.from, &query.to)).await?;
+    let area = query.area()?;
+    let copy = move |host: &dyn LanHost| {
+        let (source, data) = (host.area_root(area)?, host.area_root(Area::Data)?);
+        outside_history(&data, &query.to)?;
+        if outside_history(&source, &query.from)?.as_os_str().is_empty() {
+            Err(StorageError("a whole storage area cannot be copied".into()))
+        } else {
+            storage::copy_into_data(&source, &data, &query.from, &query.to)
+        }
+    };
+    file_work(hub, copy).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -1401,10 +1649,7 @@ fn router(hub: Arc<Hub>) -> Router {
         .route("/api/player-upload/{*name}", put(player_upload))
         .route("/dm/storage/roots", get(dm_roots))
         .route("/dm/storage/read", get(dm_read))
-        .route(
-            "/dm/storage/write",
-            put(dm_write).layer(DefaultBodyLimit::max(REMOTE_DM_WRITE_LIMIT)),
-        )
+        .route("/dm/storage/write", put(dm_write))
         .route("/dm/storage/list", get(dm_list))
         .route("/dm/storage/exists", get(dm_exists))
         .route("/dm/storage/remove", post(dm_remove))
@@ -1451,6 +1696,7 @@ struct Server {
 impl Server {
     fn spawn(
         host: Box<dyn LanHost>,
+        heartbeat: Duration,
         listener: TcpListener,
         links: Links,
         upload_views: Vec<String>,
@@ -1474,6 +1720,9 @@ impl Server {
                 receiving: HashMap::new(),
                 rates: HashMap::new(),
             }),
+            sockets: std::sync::Mutex::default(),
+            gzipped: std::sync::Mutex::default(),
+            heartbeat,
             shutdown: shutdown.clone(),
         });
         let hosts = lan_hosts(port)?;
@@ -1532,6 +1781,14 @@ impl Server {
 #[derive(Default)]
 pub struct LanState(Mutex<Option<Server>>);
 
+// The remote DM reads the whole data root.
+fn check_remote_dm(app: &AppHandle, remote_dm: Option<&str>) -> Result<(), LanError> {
+    if remote_dm.is_some() {
+        secrets::check_remote_dm(app, &app.state::<StorageState>().root(Area::Data)?)?;
+    }
+    Ok(())
+}
+
 /// Starts the server on all interfaces with a fresh DM token, the given
 /// player links, the views whose players may upload pictures and the remote
 /// DM link, if any.
@@ -1545,6 +1802,7 @@ pub async fn lan_start(
     remote_dm: Option<String>,
 ) -> Result<LanInfo, LanError> {
     check_links(&links, &uploads, remote_dm.as_deref())?;
+    check_remote_dm(&app, remote_dm.as_deref())?;
     let links = all_links(links, remote_dm);
     let mut server = state.0.lock().await;
     if server.is_some() {
@@ -1553,7 +1811,7 @@ pub async fn lan_start(
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
             .await
             .map_err(|e| LanError(format!("cannot listen on port {port}: {e}")))?;
-        let started = Server::spawn(Box::new(AppHost(app)), listener, links, uploads)?;
+        let started = Server::spawn(Box::new(AppHost(app)), HEARTBEAT, listener, links, uploads)?;
         let info = started.info();
         *server = Some(started);
         Ok(info)
@@ -1564,17 +1822,21 @@ pub async fn lan_start(
 /// link; players and remote DMs of withdrawn or moved links are disconnected.
 #[tauri::command]
 pub async fn lan_set_links(
+    app: AppHandle,
     state: State<'_, LanState>,
     links: Links,
     uploads: Vec<String>,
     remote_dm: Option<String>,
 ) -> Result<(), LanError> {
     check_links(&links, &uploads, remote_dm.as_deref())?;
-    let links = all_links(links, remote_dm);
+    let shareable = check_remote_dm(&app, remote_dm.as_deref());
+    // Refused, the DM link still has to go: the server may hold it from
+    // before the data folder changed.
+    let links = all_links(links, remote_dm.filter(|_| shareable.is_ok()));
     match state.0.lock().await.as_ref() {
         Some(server) => {
             server.hub.set_links(links, uploads);
-            Ok(())
+            shareable
         }
         None => Err(LanError("the LAN server is not running".into())),
     }
@@ -2053,17 +2315,25 @@ mod tests {
         assert!(!rate.take(start + PLAYER_REFILL));
     }
 
-    struct TestHost(PathBuf);
+    const APP_CHUNK: &str = "console.log('chunk');";
+
+    struct TestHost(PathBuf, Arc<RwLock<bool>>);
 
     impl LanHost for TestHost {
-        fn area_root(&self, _area: Area) -> Result<PathBuf, LanError> {
+        fn area_root(&self, _area: Area) -> Result<PathBuf, StorageError> {
             Ok(self.0.clone())
+        }
+
+        fn remote_pause(&self) -> Arc<RwLock<bool>> {
+            self.1.clone()
         }
 
         fn frontend_file(&self, path: &str) -> Option<(Vec<u8>, String)> {
             match path {
                 PLAYER_PAGE => Some((b"<html>player</html>".to_vec(), "text/html".to_owned())),
                 DM_PAGE => Some((b"<html>dm</html>".to_vec(), "text/html".to_owned())),
+                "assets/app-1.js" => Some((APP_CHUNK.repeat(100).into_bytes(), "text/javascript".to_owned())),
+                "assets/logo-1.png" => Some((b"PNGDATA".to_vec(), "image/png".to_owned())),
                 _ => None,
             }
         }
@@ -2111,15 +2381,14 @@ mod tests {
     }
 
     async fn next_text(socket: &mut Client) -> String {
-        socket
-            .next()
-            .await
-            .unwrap()
-            .unwrap()
-            .into_text()
-            .unwrap()
-            .as_str()
-            .to_owned()
+        let mut text = None;
+        while text.is_none() {
+            text = match socket.next().await.unwrap().unwrap() {
+                WsMessage::Ping(_) => None,
+                message => Some(message.into_text().unwrap().as_str().to_owned()),
+            };
+        }
+        text.unwrap()
     }
 
     async fn expect_status(dm: &mut Client, players: usize, views: Value) {
@@ -2182,7 +2451,7 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let initial = links(&[(&token_a, "A"), (&token_party, "party"), (&token_c, "C")]);
         let views = vec!["A".to_owned(), "party".to_owned()];
-        let server = Server::spawn(Box::new(TestHost(root.clone())), listener, initial, views).unwrap();
+        let server = Server::spawn(Box::new(TestHost(root.clone(), Arc::default())), HEARTBEAT, listener, initial, views).unwrap();
         let info = server.info();
         let port = info.port;
         let dm_token = server.hub.dm_token.clone();
@@ -2238,7 +2507,7 @@ mod tests {
         let token = "a".repeat(32);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let initial = links(&[(&token, "A")]);
-        let server = Server::spawn(Box::new(TestHost(root.clone())), listener, initial, vec!["A".into()]).unwrap();
+        let server = Server::spawn(Box::new(TestHost(root.clone(), Arc::default())), HEARTBEAT, listener, initial, vec!["A".into()]).unwrap();
         let hub = &server.hub;
         let viewer = Viewer {
             token: token.clone(),
@@ -2290,7 +2559,7 @@ mod tests {
         let token = "p".repeat(32);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let initial = links(&[(&token, "party")]);
-        let server = Server::spawn(Box::new(TestHost(root.clone())), listener, initial, Vec::new()).unwrap();
+        let server = Server::spawn(Box::new(TestHost(root.clone(), Arc::default())), HEARTBEAT, listener, initial, Vec::new()).unwrap();
         let info = server.info();
         let port = info.port;
         assert_eq!(info.hosts.last().unwrap(), &format!("http://127.0.0.1:{port}"));
@@ -2364,7 +2633,7 @@ mod tests {
         std::fs::write(root.join("library/maps/m1/assets/big.mp4"), vec![0u8; 64 << 20]).unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let initial = links(&[(&token, "party")]);
-        let server = Server::spawn(Box::new(TestHost(root)), listener, initial, Vec::new()).unwrap();
+        let server = Server::spawn(Box::new(TestHost(root, Arc::default())), HEARTBEAT, listener, initial, Vec::new()).unwrap();
         let port = server.info().port;
         let mut stalled = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
         let path = format!("/asset/data/library/maps/m1/assets/big.mp4?token={token}");
@@ -2386,7 +2655,7 @@ mod tests {
         let (token_a, token_b) = ("a".repeat(32), "b".repeat(32));
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let initial = links(&[(&token_a, "A"), (&token_b, "B")]);
-        let server = Server::spawn(Box::new(TestHost(root.clone())), listener, initial, Vec::new()).unwrap();
+        let server = Server::spawn(Box::new(TestHost(root.clone(), Arc::default())), HEARTBEAT, listener, initial, Vec::new()).unwrap();
         let port = server.info().port;
         let (mut dm, _) = tokio_tungstenite::connect_async(server.info().dm_url.as_str())
             .await
@@ -2460,7 +2729,7 @@ mod tests {
         let (player, remote) = ("p".repeat(32), "r".repeat(32));
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let initial = all_links(links(&[(&player, "party")]), Some(remote.clone()));
-        let server = Server::spawn(Box::new(TestHost(root.clone())), listener, initial, Vec::new()).unwrap();
+        let server = Server::spawn(Box::new(TestHost(root.clone(), Arc::default())), HEARTBEAT, listener, initial, Vec::new()).unwrap();
         let info = server.info();
         let port = info.port;
         let dm_token = server.hub.dm_token.clone();
@@ -2504,6 +2773,32 @@ mod tests {
         assert_eq!(http_put(port, &write("history%2F2026-10-19%2Fx.json"), b"{}").await, 400);
         assert_eq!(http_put(port, &write("..%2Fx.json"), b"{}").await, 400);
         assert!(!root.join("history/2026-10-19/x.json").exists());
+        // Old settings files in the history hold secrets.
+        std::fs::create_dir_all(root.join("history/2026-10-18")).unwrap();
+        std::fs::write(root.join("history/2026-10-18/settings.json"), b"SECRET").unwrap();
+        for path in ["history%2F2026-10-18%2Fsettings.json", ".%2Fhistory%2F2026-10-18%2Fsettings.json"] {
+            for route in ["read", "exists", "list"] {
+                let url = format!("/dm/storage/{route}?area=data&path={path}&token={remote}");
+                assert_eq!(status("GET", url).await, 400, "{route} {path}");
+            }
+        }
+        let kept = format!("/dm/storage/list?area=data&path=history&token={remote}");
+        assert_eq!(status("GET", kept).await, 400);
+        for from in ["history", "history%2F2026-10-18%2Fsettings.json", "", "."] {
+            let url = format!("/dm/storage/copy?area=data&from={from}&to=stolen&token={remote}");
+            assert_eq!(status("POST", url).await, 400, "copy {from:?}");
+        }
+        assert!(!root.join("stolen").exists());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("history"), root.join("alias")).unwrap();
+            let alias = format!("/dm/storage/read?area=data&path=alias%2F2026-10-18%2Fsettings.json&token={remote}");
+            assert_eq!(status("GET", alias).await, 400);
+        }
+        let old = br#"{"schema":"settings","playerLinks":{"secret":"sss"}}"#;
+        assert_eq!(http_put(port, &write("settings.json"), old).await, 204);
+        assert!(!std::fs::read_to_string(root.join("settings.json")).unwrap().contains("sss"));
+
         let remove = |path: &str| format!("/dm/storage/remove?path={path}&token={remote}");
         assert_eq!(status("POST", remove("history%2F2026-10-19")).await, 400);
         assert_eq!(status("POST", remove("campaigns%2Fc1%2Fnote.json")).await, 204);
@@ -2548,6 +2843,151 @@ mod tests {
         assert_eq!(next_text(&mut dm).await, "@dm-count\n0");
         assert_eq!(status("GET", format!("{read}&token={remote}")).await, 401);
 
+        server.stop().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Starts a server for `links` with the given ping interval; no uploads.
+    async fn start(root: &Path, heartbeat: Duration, links: Links) -> Server {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        Server::spawn(Box::new(TestHost(root.to_owned(), Arc::default())), heartbeat, listener, links, Vec::new()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn refuses_a_write_without_the_dm_link_before_its_body_arrives() {
+        let root = test_root("write-order");
+        let (player, remote) = ("p".repeat(32), "r".repeat(32));
+        let initial = all_links(links(&[(&player, "party")]), Some(remote.clone()));
+        let server = start(&root, HEARTBEAT, initial).await;
+        let port = server.info().port;
+        // Only the head: a server that reads the body first never answers.
+        let refusal = |token: String, length: usize| async move {
+            let head = format!(
+                "PUT /dm/storage/write?path=x.json&token={token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+                 Content-Length: {length}\r\nConnection: close\r\n\r\n"
+            );
+            let answer = tokio::time::timeout(Duration::from_secs(10), http_send(port, head.into_bytes()));
+            answer.await.expect("answered without the body")[9..12].to_owned()
+        };
+        assert_eq!(refusal("wrong".into(), 1024).await, "401");
+        assert_eq!(refusal(player, 1024).await, "403");
+        assert_eq!(refusal(remote, REMOTE_DM_WRITE_LIMIT + 1).await, "413");
+        assert!(!root.join("x.json").exists());
+        server.stop().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_link_shares_its_message_rate_and_opens_eight_sockets_at_most() {
+        let root = test_root("link-limits");
+        let (token, other) = ("a".repeat(32), "b".repeat(32));
+        let server = start(&root, HEARTBEAT, links(&[(&token, "A"), (&other, "B")])).await;
+        let port = server.info().port;
+        let mut players = Vec::new();
+        for _ in 0..SOCKETS_PER_LINK {
+            players.push(connect(port, &token).await);
+        }
+        let ninth = || tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws?token={token}"));
+        assert!(matches!(ninth().await, Err(WsError::Http(response)) if response.status() == 429));
+        let mut elsewhere = connect(port, &other).await;
+
+        let (mut dm, _) = tokio_tungstenite::connect_async(server.info().dm_url.as_str()).await.unwrap();
+        for player in &mut players {
+            for _ in 0..4 {
+                player.send(WsMessage::text(HELLO)).await.unwrap();
+            }
+        }
+        // Answered in order per socket, so closing them all ends the burst.
+        for mut player in players {
+            player.close(None).await.unwrap();
+            while let Some(Ok(_)) = player.next().await {}
+        }
+        elsewhere.send(WsMessage::text(HELLO)).await.unwrap();
+        let mut hellos = 0;
+        let mut text = next_text(&mut dm).await;
+        while !text.starts_with("B\n") {
+            hellos += usize::from(text.starts_with("A\n"));
+            text = next_text(&mut dm).await;
+        }
+        // 10 at once; a slow run may refill a few of the other 22.
+        assert!((10..20).contains(&hellos), "{hellos}");
+        connect(port, &token).await;
+        server.stop().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn drops_a_player_who_stops_answering_pings() {
+        let root = test_root("heartbeat");
+        let (sleeping, awake) = ("a".repeat(32), "b".repeat(32));
+        let beat = Duration::from_millis(300);
+        let server = start(&root, beat, links(&[(&sleeping, "A"), (&awake, "B")])).await;
+        let port = server.info().port;
+        let mut present = connect(port, &awake).await;
+        // Reading answers the pings.
+        let reader = tokio::spawn(async move { while let Some(Ok(_)) = present.next().await {} });
+        let silent = connect(port, &sleeping).await;
+        let mut players = server.hub.players.subscribe();
+        players.wait_for(|counts| counts.len() == 2).await.unwrap();
+        let gone = players.wait_for(|counts| !counts.contains_key("A"));
+        tokio::time::timeout(beat * 20, gone).await.expect("the silent player is dropped").unwrap();
+        tokio::time::sleep(beat * 4).await;
+        assert_eq!(server.hub.players.borrow().get("B"), Some(&1));
+        assert!(!reader.is_finished());
+        drop(silent);
+        server.stop().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn compresses_the_bundle_text_for_clients_that_take_gzip() {
+        let root = test_root("gzip");
+        let token = "a".repeat(32);
+        let server = start(&root, HEARTBEAT, links(&[(&token, "A")])).await;
+        let port = server.info().port;
+        let gzip = "Accept-Encoding: br, gzip\r\n";
+        let packed = http_get(port, "/assets/app-1.js", gzip).await;
+        assert!(packed.contains("content-encoding: gzip") && packed.contains("vary: accept-encoding"));
+        assert!(packed.len() < APP_CHUNK.len() * 100 / 4, "{}", packed.len());
+        assert!(http_get(port, &format!("/player.html?token={token}"), gzip).await.contains("content-encoding: gzip"));
+        for refused in ["", "Accept-Encoding: br\r\n", "Accept-Encoding: gzip;q=0\r\n"] {
+            let plain = http_get(port, "/assets/app-1.js", refused).await;
+            assert!(!plain.contains("content-encoding") && plain.contains(APP_CHUNK), "{refused}");
+        }
+        assert!(!http_get(port, "/assets/logo-1.png", gzip).await.contains("content-encoding"));
+
+        let (body, again) = (server.hub.gzip(b"text").unwrap(), server.hub.gzip(b"text").unwrap());
+        assert_eq!(body.as_ptr(), again.as_ptr());
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(&body[..]).read_to_string(&mut text).unwrap();
+        assert_eq!(text, "text");
+        server.stop().await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_remote_dm_cannot_touch_files_while_the_data_folder_changes() {
+        let root = test_root("pause");
+        let remote = "r".repeat(32);
+        let server = start(&root, HEARTBEAT, all_links(Links::new(), Some(remote.clone()))).await;
+        let port = server.info().port;
+        let pause = server.hub.host.remote_pause();
+        let write = format!("/dm/storage/write?path=x.json&token={remote}");
+        let remove = format!("/dm/storage/remove?path=library&token={remote}");
+        let copy = format!("/dm/storage/copy?area=data&from=library&to=other&token={remote}");
+        let read = format!("/dm/storage/read?area=data&path=library%2Fmaps%2Fm1%2Fmap.json&token={remote}");
+
+        *pause.write().unwrap() = true;
+        assert_eq!(http_put(port, &write, b"{}").await, 503);
+        assert_eq!(http_status(port, "POST", &remove, "").await, 503);
+        assert_eq!(http_status(port, "POST", &copy, "").await, 503);
+        assert!(http_get(port, &read, "").await.contains("changing its data folder"));
+        assert!(!root.join("x.json").exists() && !root.join("other").exists());
+        assert!(root.join("library/maps/m1/map.json").is_file());
+
+        *pause.write().unwrap() = false;
+        assert_eq!(http_put(port, &write, b"{}").await, 204);
+        assert!(root.join("x.json").is_file());
         server.stop().await.unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }

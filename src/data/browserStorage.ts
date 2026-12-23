@@ -1,9 +1,18 @@
 import { z } from 'zod';
 import type { AssetRef, StorageArea } from '@/core/model';
-import { childEntries, StorageError, type DirEntry, type Storage, type StorageRoots } from './storage';
+import {
+  childEntries,
+  StorageError,
+  type DirEntry,
+  type SecretStore,
+  type Storage,
+  type StorageRoots,
+} from './storage';
 
 const DB_NAME = 'fogwarden';
 const STORE = 'files';
+/** localStorage key: apart from the data files in IndexedDB. */
+const SECRETS_KEY = 'fogwarden-secrets';
 
 type StoredValue = string | Uint8Array;
 
@@ -27,6 +36,11 @@ function request<T>(req: IDBRequest<T>): Promise<T> {
  */
 export class BrowserStorage implements Storage {
   readonly kind = 'browser' as const;
+  // Async so a full or blocked localStorage rejects instead of throwing.
+  readonly secrets: SecretStore = {
+    read: async () => ({ place: `localStorage["${SECRETS_KEY}"]`, text: window.localStorage.getItem(SECRETS_KEY) }),
+    write: async (text) => window.localStorage.setItem(SECRETS_KEY, text),
+  };
   private dbPromise: Promise<IDBDatabase> | null = null;
   private readonly objectUrls = new Map<string, string>();
 

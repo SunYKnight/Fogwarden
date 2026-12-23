@@ -7,6 +7,7 @@ import { StorageError, type DirEntry, type Storage, type StorageRoots } from './
  */
 export class RemoteDmStorage implements Storage {
   readonly kind = 'remote-dm' as const;
+  readonly secrets = null;
   private readonly writeHandlers = new Set<() => void>();
 
   /** `serverUrl`: origin of the desktop's LAN server, e.g. `http://192.168.1.5:7717`. */
@@ -23,7 +24,7 @@ export class RemoteDmStorage implements Storage {
   private async request(path: string, route: string, query: Record<string, string>, init?: RequestInit) {
     const response = await fetch(this.url(route, query), init);
     if (!response.ok) {
-      throw new StorageError(`${response.status} ${(await response.text()) || response.statusText}`, path);
+      throw new StorageError((await response.text()) || `${response.status} ${response.statusText}`, path);
     }
     return response;
   }

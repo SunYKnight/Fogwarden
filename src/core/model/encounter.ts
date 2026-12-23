@@ -12,7 +12,7 @@ import { conditionSchema, sensesSchema, sizeSchema } from './creature';
 import { areaMarkerSchema } from './marker';
 import { openingStateSchema } from './map';
 
-export const ENCOUNTER_SCHEMA_VERSION = 9;
+export const ENCOUNTER_SCHEMA_VERSION = 10;
 export const CAMPAIGN_SCHEMA_VERSION = 5;
 
 export const sideSchema = z.enum(['player', 'ally', 'enemy', 'neutral']);
@@ -60,8 +60,14 @@ export type CarriedLight = z.infer<typeof carriedLightSchema>;
 export const deathSavesSchema = z.object({
   successes: z.number().int().min(0).max(3),
   failures: z.number().int().min(0).max(3),
+  /** At 0 hit points without rolling any more; both counts are 0 then. */
+  stable: z.boolean(),
 });
 export type DeathSaves = z.infer<typeof deathSavesSchema>;
+
+export function freshDeathSaves(): DeathSaves {
+  return { successes: 0, failures: 0, stable: false };
+}
 
 export const combatantSchema = z.object({
   id: idSchema,
@@ -114,7 +120,7 @@ export function freshCombatState(level: number | null): CombatState {
     level,
     effects: [],
     concentrating: false,
-    deathSaves: { successes: 0, failures: 0 },
+    deathSaves: freshDeathSaves(),
     resources: { legendaryUsed: 0, recharging: [], slotsUsed: {}, dailyUsed: {} },
     light: null,
   };
@@ -163,6 +169,11 @@ export const fogSchema = z.object({
   exploredBy: z.record(idSchema, z.string()),
   revealedByDm: z.string(),
   hiddenByDm: z.string(),
+  /**
+   * In memory only: the map was missing when the encounter was loaded, so its mask files were not read. A save
+   * must leave them alone; the sets here say nothing about them.
+   */
+  unread: z.literal(true).optional(),
 });
 export type Fog = z.infer<typeof fogSchema>;
 

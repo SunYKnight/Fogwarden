@@ -120,6 +120,24 @@ describe('startViewLinks', () => {
     }
   });
 
+  it('drops the links of a campaign the new data folder does not have', async () => {
+    const { repository } = useAppStore.getState();
+    const campaign = createCampaign('Red Hand');
+    await repository.storeCampaign(campaign);
+    const thorin = createPc({ name: 'Thorin', armorClass: 18, maxHp: 28, senses: {}, visionSource: true });
+    useEncounterStore.getState().open({ ...createEncounter('Ambush', campaign.id, null), combatants: [thorin] }, null);
+    const stop = startViewLinks();
+    try {
+      useEncounterStore.getState().close();
+      expect(useViewLinksStore.getState().campaignId).toBe(campaign.id);
+      useAppStore.setState({ repository: new Repository(new MemoryStorage()) });
+      await vi.waitFor(() => expect(useViewLinksStore.getState().campaignId).toBeNull());
+      expect(useViewLinksStore.getState().linked).toEqual([{ id: PARTY_VIEW, name: 'Party' }]);
+    } finally {
+      stop();
+    }
+  });
+
   it("links every member of the open campaign's party, also after a restart and a party edit", async () => {
     const { repository } = useAppStore.getState();
     const member = (id: string, player: string) => ({ id, creature: { area: 'data', id: `c-${id}` }, player }) as const;

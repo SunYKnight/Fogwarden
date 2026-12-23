@@ -4,6 +4,7 @@ import { PlaneGeometry, ShaderMaterial } from 'three';
 import type { Weather } from '@/core/model';
 import { useDmScene } from '@/state/scene';
 import { usePlayerStore } from '@/ui/player/playerStore';
+import { useAnimation } from '../animation';
 import { useMapRender } from '../mapRenderContext';
 
 const KIND: Record<Weather, number> = { none: 0, rain: 1, snow: 2, fog: 3 };
@@ -81,6 +82,7 @@ export function WeatherLayer() {
   const dmWeather = useDmScene()?.weather ?? 'none';
   const playerWeather = usePlayerStore((s) => s.scene?.weather ?? 'none');
   const weather = mode === 'dm' ? dmWeather : mode === 'player' ? playerWeather : 'none';
+  useAnimation(weather !== 'none');
   const size = useThree((s) => s.size);
   const geometry = useMemo(() => new PlaneGeometry(2, 2), []);
   const material = useMemo(

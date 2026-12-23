@@ -8,6 +8,7 @@ import {
   RGBAFormat,
   UnsignedByteType,
 } from 'three';
+import { useAnimation } from '../animation';
 
 const SIZE_PX = 128;
 /** Ground one repeat of the cloud texture covers. */
@@ -78,11 +79,9 @@ export function addCloudUvs(geometry: BufferGeometry): BufferGeometry {
   return geometry;
 }
 
-/**
- * Lets the clouds drift. The offset follows the clock, so several mounted drifts agree; views that render on
- * demand (capped frame rate) move only when they render anyway.
- */
+/** Lets the clouds drift. The offset follows the clock, so several mounted drifts agree. */
 export function CloudDrift(): null {
+  useAnimation(true);
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
     cloudTexture().offset.set((t * DRIFT_FT_PER_S.x) / TILE_FT, (t * DRIFT_FT_PER_S.y) / TILE_FT);

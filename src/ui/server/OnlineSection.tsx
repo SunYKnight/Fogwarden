@@ -6,7 +6,7 @@ import { countOf } from '@/core/plural';
 import { useAppStore } from '@/state/appStore';
 import { useRelayStore, type RelayLink } from '@/state/relayStore';
 import { testRelay } from '@/sync/relayClient';
-import { NumberField, TextField } from '../components/fields';
+import { CheckboxField, NumberField, TextField } from '../components/fields';
 import { Button, Dialog, Section, type ButtonVariant } from '../kit';
 import { openHandOutLinks } from '../players/HandOutLinks';
 import { DeployDialog } from './DeployDialog';
@@ -49,8 +49,9 @@ function ServerSetupDialog({ remote, onClose }: { remote: RemoteSettings; onClos
   const reportError = useAppStore((s) => s.reportError);
   const notify = useAppStore((s) => s.notify);
   const [deploying, setDeploying] = useState(false);
+  const [newDmKey, setNewDmKey] = useState(false);
   const { setup } = remote;
-  const saveSetup = (change: Partial<ServerSetup>) =>
+  const saveSetup = (change: Partial<RemoteSettings['setup']>) =>
     saveRemote((r) => ({ ...r, setup: { ...r.setup, ...change } })).catch(reportError);
   const ready = isTauri() && setup.domain.trim() !== '';
 
@@ -66,7 +67,9 @@ function ServerSetupDialog({ remote, onClose }: { remote: RemoteSettings; onClos
             icon="folder"
             label="Download install script"
             disabled={!ready}
-            onClick={() => downloadInstallFiles(setup).then((done) => done && notify(done), reportError)}
+            onClick={() =>
+              downloadInstallFiles({ ...setup, newDmKey }).then((done) => done && notify(done), reportError)
+            }
           />
           <Button
             icon="upload"
@@ -83,7 +86,7 @@ function ServerSetupDialog({ remote, onClose }: { remote: RemoteSettings; onClos
           For an Ubuntu 22.04 or 24.04 server whose DNS name points to it, with ports 80 and 443 open. The install
           script sets up Node.js, nginx, the relay service and, given an email, a Let&apos;s Encrypt certificate. On a
           server run by nginx-manager it registers a site there and leaves nginx to it. Run it again to update; the DM
-          key stays.
+          key stays unless you ask for a new one.
         </p>
         <TextField
           label="Domain"
@@ -105,9 +108,14 @@ function ServerSetupDialog({ remote, onClose }: { remote: RemoteSettings; onClos
           title="Local port behind nginx; only nginx talks to it"
           onChange={(appPort) => saveSetup({ appPort })}
         />
+        <CheckboxField label="New DM key" value={newDmKey} onChange={setNewDmKey} />
+        <p className="muted small">
+          Replaces the key of a relay that is already set up, for example because someone may have seen the old one.
+          Other computers that use this relay need the new key.
+        </p>
         {!isTauri() && <p className="muted small">Setting up a server needs the desktop app.</p>}
       </div>
-      {deploying && <DeployDialog remote={remote} onClose={() => setDeploying(false)} />}
+      {deploying && <DeployDialog remote={remote} newDmKey={newDmKey} onClose={() => setDeploying(false)} />}
     </Dialog>
   );
 }

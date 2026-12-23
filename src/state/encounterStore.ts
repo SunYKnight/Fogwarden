@@ -18,10 +18,12 @@ export function isTrackedPatch(patch: Patch): boolean {
   return !UNTRACKED[String(patch.path[0])];
 }
 
-const history = new History();
+let history = new History();
 
 /** Where a remote DM's store sends its changes: the desktop app applies them and owns the undo history. */
 export interface EncounterRemote {
+  /** Whether the desktop takes changes now; tells the DM when it does not. */
+  accepts(): boolean;
   /** `patches` were applied to the store already, ahead of the desktop. */
   update(patches: Patch[], label: string): void;
   undo(): void;
@@ -30,7 +32,7 @@ export interface EncounterRemote {
 
 /**
  * A change of the open encounter; `from` and `to` are store revisions. `patches` is null when `open` or
- * `close` replaced the encounter (and its map) as a whole, or Play changed the map.
+ * `close` replaced the encounter (and its map) as a whole, or the map changed.
  */
 export interface EncounterChange {
   patches: Patch[] | null;
@@ -111,6 +113,11 @@ interface EncounterState {
    * `label`, saved into the map document at once. Walls, terrain and the grid are the map editor's to change.
    */
   updateMap(recipe: (draft: Draft<BattleMap>) => void, label: string): void;
+  /**
+   * Another version of the encounter's map document, e.g. from the map editor, takes the map's place. The
+   * encounter with its undo steps and explored fog stays; steps that changed the old map go.
+   */
+  replaceMap(map: BattleMap): void;
   /** Reverts the last undo step; returns its label, null when there was none. */
   undo(): string | null;
   redo(): string | null;
@@ -156,9 +163,12 @@ export const useEncounterStore = create<EncounterState>((set, get) => ({
     }
     // Areas follow their casters whatever the change was: lost concentration,
     // a failed save, a removed combatant.
+    const accepted = !remote || remote.accepts();
     const [next, patches, inverse] = produceWithPatches(encounter, (draft) => {
-      recipe(draft);
-      settleAreas(draft);
+      if (accepted) {
+        recipe(draft);
+        settleAreas(draft);
+      }
     });
     const undoable = patches.filter(isTrackedPatch);
     if (remote && next !== encounter) {
@@ -184,6 +194,12 @@ export const useEncounterStore = create<EncounterState>((set, get) => ({
     }
   },
 
+  replaceMap: (map) => {
+    history.dropMapSteps();
+    set({ map, terrain: HeightField.fromMap(map), canUndo: history.canUndo, canRedo: history.canRedo });
+    notify({ patches: null, from: get().revision, to: get().revision });
+  },
+
   // A remote DM's step comes back with the desktop's patches; its label is
   // the desktop's to show.
   undo: () => {
@@ -198,6 +214,31 @@ export const useEncounterStore = create<EncounterState>((set, get) => ({
   select: (selectedCombatantId) => set({ selectedCombatantId }),
   markSaved: (revision) => set((s) => ({ savedRevision: Math.max(s.savedRevision, revision) })),
 }));
+
+/**
+ * Closes the open encounter so that it can come back exactly as it was. Returns the function that puts it back
+ * with its map, selection and undo steps; flush it first, since a closed encounter is not saved.
+ */
+export function setAsideEncounter(): () => void {
+  const { encounter, map, terrain, selectedCombatantId } = useEncounterStore.getState();
+  const steps = history;
+  history = new History();
+  useEncounterStore.getState().close();
+  return () => {
+    history = steps;
+    useEncounterStore.setState((s) => ({
+      encounter,
+      map,
+      terrain,
+      selectedCombatantId,
+      savedRevision: s.revision,
+      canUndo: history.canUndo,
+      canRedo: history.canRedo,
+    }));
+    const { revision } = useEncounterStore.getState();
+    notify({ patches: null, from: revision, to: revision });
+  };
+}
 
 function applyHistoryStep(direction: 'undo' | 'redo'): string | null {
   const { encounter, map } = useEncounterStore.getState();

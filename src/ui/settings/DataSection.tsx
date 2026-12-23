@@ -4,20 +4,18 @@ import { useState } from 'react';
 import type { StorageRoots } from '@/data/storage';
 import { copyDataRootTo, openDataRootFolder } from '@/data/tauriStorage';
 import { useAppStore } from '@/state/appStore';
-import { useLibraryStore } from '@/state/libraryStore';
 import { Field } from '../components/fields';
 import { completeOnboardingStep } from '../home/onboarding';
 import { Button, confirmDialog, Dialog, Section } from '../kit';
+import { switchDataFolder } from './dataFolder';
 import { HistorySection } from './HistorySection';
 
-/** Loads everything from the new data root and ticks the Home page's "Choose data folder" step there. */
-async function switchDataRoot(roots: StorageRoots): Promise<void> {
-  const app = useAppStore.getState();
-  useAppStore.setState({ roots });
-  await app.init();
-  await useLibraryStore.getState().refreshAll();
+/** Works with the folder `change` picks from now on and ticks the "Choose data folder" step of its Home page. */
+async function moveToFolder(loading: string, change: () => Promise<StorageRoots>): Promise<void> {
+  await switchDataFolder(loading, change);
   await completeOnboardingStep('dataFolder');
-  app.notify(`Data folder: ${roots.dataRoot}`);
+  const { roots, notify } = useAppStore.getState();
+  notify(`Data folder: ${roots?.dataRoot}`);
 }
 
 async function chooseFolder(current: string): Promise<void> {
@@ -32,7 +30,8 @@ async function chooseFolder(current: string): Promise<void> {
       confirmLabel: 'Use folder',
     }));
   if (picked !== null && ok) {
-    await switchDataRoot(await useAppStore.getState().repository.storage.setDataRoot(picked));
+    const { storage } = useAppStore.getState().repository;
+    await moveToFolder('Opening the data folder…', () => storage.setDataRoot(picked));
   }
 }
 
@@ -48,7 +47,7 @@ async function copyToNewFolder(current: string): Promise<void> {
       confirmLabel: 'Copy and switch',
     }));
   if (picked !== null && ok) {
-    await switchDataRoot(await copyDataRootTo(picked));
+    await moveToFolder('Copying your data…', () => copyDataRootTo(picked));
   }
 }
 

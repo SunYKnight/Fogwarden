@@ -141,7 +141,8 @@ the other OS's `artifacts/` files into the same folder and run `pnpm release:man
 `pnpm package` takes the private key from `TAURI_SIGNING_PRIVATE_KEY` (key text) or else from
 `data-local/signing/fogwarden.key`, and its password from `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (empty if unset).
 `data-local/` is gitignored; the key never goes into the repository. The release workflow reads both from the
-repository secrets of the same names (_Settings > Secrets and variables > Actions_).
+secrets of the same names in the GitHub environment `release` (_Settings > Environments_; limit it to `main` and
+`v*` tags) or, if they are not there, from the repository secrets. Pull requests are signed with a throwaway key.
 
 - **Back up** `fogwarden.key` (and its password) outside the repository, e.g. in a password manager or on an
   encrypted drive. Installed apps accept only updates signed with this key: if it is lost, the next version needs a
@@ -163,7 +164,7 @@ name pointing to it (ports 80 and 443 open).
 2. Either **Deploy via SSH** (host, user, key file or password; the password is never stored, the host key is shown
    for confirmation on first connect) or **Download install script** and run `sudo bash install.sh` in the copied
    folder on the server. The script installs Node.js 22, nginx, the `fogwarden-relay` systemd service and the
-   certificate; it is safe to run again and keeps the DM key. It prints the DM key as `FOGWARDEN_DM_KEY=…`. It
+   certificate; it is safe to run again and keeps the DM key unless _New DM key_ is ticked. It prints the DM key as `FOGWARDEN_DM_KEY=…`. It
    refuses a relay port another service listens on. On a server whose nginx is run by nginx-manager
    (`nginx-manager` on the path) it leaves nginx alone: it gets the
    certificate with `certbot certonly --webroot` through the existing `/.well-known/acme-challenge/` location (so an
@@ -196,7 +197,7 @@ with "You're up next" and a "Your turn" banner (phones vibrate) with a turn help
 reaction and the attacks), a ruler (**Measure** or M) that only they see, and holding the map pings a spot; you
 ping with Alt+click on the Play canvas. The map centres on the player's own token, marked "You", when they connect
 and at their turn; **Find me** does it any time. In Play's **Table** tab, **Players move their own tokens** lets them
-drag their own token (undo with Ctrl+Z), and **Show to players** shows a picture, video or text from the campaign's
+drag their own token, but not through walls, closed doors or blocking props (undo with Ctrl+Z), and **Show to players** shows a picture, video or text from the campaign's
 `handouts/` folder to everyone or one view; the tab also holds Sound, Scene (time of day, weather), whether your
 camera and the turn order go to the players (turn order on by default), and what players learn about enemies: their
 names (real, "Enemy 1, 2 …" or none) and their health (hidden by default). **View as** on the Play toolbar shows
@@ -232,7 +233,7 @@ vision and fog, and drives the player window, LAN and online players; the laptop
 encounter. Start LAN on the desktop, tick **DM link for my laptop** under the player links and open the link (or QR
 code) in a browser on the laptop. Both can be used at once; undo stays one history on the desktop. **New link** or
 unticking the box disconnects the laptop. Settings changed on the laptop are not saved, and player links and
-uploads stay on the desktop.
+uploads stay on the desktop. While the laptop is disconnected it shows the last state and takes no changes.
 
 ## Where things live
 
@@ -279,7 +280,7 @@ the app. Settings > Data shows and changes the folder.
 | Content packs     | `packs/<id>/`: `pack.json` and the same folders as `library/` (see Content packs below)                 |
 | Settings          | `settings.json`                                                                                         |
 | Object models     | `library/dungeon-alchemist-objects.json` (model per object kind), `library/dungeon-alchemist-models/`   |
-| Version history   | `history/<YYYY-MM-DD>/<path>`: earlier versions of changed and deleted files (see below)                |
+| Version history   | `history/<date>/<path>`: earlier versions of changed and deleted files (see below)                      |
 
 - File names are the ids. A new `.txt` stat block in `library/creatures/` shows up in the Compendium; a picture named
   after a creature id pictures it, also creatures of packs (`srd-goblin.jpg` for the imported SRD goblin).
@@ -288,7 +289,9 @@ the app. Settings > Data shows and changes the folder.
   by older versions keep their 26-character ids.
 - `terrain.png` is a 16-bit grayscale heightmap: height in feet = `baseFt + value * feetPerUnit` from `map.json`.
 - Fog masks have one pixel per fog cell: white = explored (or revealed/hidden by you in `revealed.png`/`hidden.png`).
-- `settings.json` holds secrets: the relay DM key and the player link secret. Don't share it.
+- `settings.json` holds no secrets: each computer keeps the relay DM key and the player link key in its own
+  `secrets.json` outside the data folder, so computers sharing a synced folder have different player links. Settings
+  files in `history/` from older versions may still hold them; don't share those.
 - Random tables: `3: text` weighs an entry 3 (plain lines weigh 1); `1-3: text` and `4: text` are dice ranges
   (`96-00` ends at 100; a `dice: 2d6` header line for tables that do not start at 1). `[Other table]` rolls on that
   table, `[2d6]` rolls dice, lines starting with `#` are comments.
@@ -303,6 +306,8 @@ was and is listed as a load problem. Format details: [`docs/ARCHITECTURE.md`](do
 Before the desktop app changes or deletes a file in the data folder, it keeps the previous version in
 `history/<YYYY-MM-DD>/` under the file's own path, so `history/2026-10-11/library/maps/cave/map.json` is the cave map
 as it was before its first change on 11 October. Each file is kept once per day; an unchanged save keeps nothing.
+What you delete, or replace by an import, is kept with its last content in
+`history/<YYYY-MM-DD> <HH-MM-SS> before removal/`.
 The history keeps 30 days and at most 2 GB (oldest days go first on start, today's always stay); identical
 contents are stored once in `history/.objects/` and the dated files are hard links to them (file systems without
 hard links, such as FAT drives, get copies).
@@ -473,9 +478,10 @@ creature untouched.
 ## Graphics quality
 
 A slow 3D view (integrated graphics such as Intel UHD) gets faster in **Settings > Graphics**: fewer lights with
-shadows (each costs six extra render passes), a lower resolution, props without shadows, smaller textures
+shadows (each costs six extra render passes whenever something it lights moves), a lower resolution, props without shadows, smaller textures
 (battlemaps, token pictures and 3D model textures at most 1024/2048/4096 px; exports keep full size), smaller shadow
-maps, no antialiasing and a frame limit (30 or 15 fps). The section names the graphics card and suggests a preset
+maps, no antialiasing and a frame limit (30 or 15 fps) for animations such as weather and video maps; a map where
+nothing moves is not redrawn. The section names the graphics card and suggests a preset
 (Low for integrated graphics, else High); the presets only fill in these values, which sit under _Advanced_ with the
 graphics memory a smaller texture size saves. Low: no shadows, 50 % resolution, 1024 px textures, no antialiasing,
 15 fps.

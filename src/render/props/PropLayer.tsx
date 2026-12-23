@@ -1,12 +1,14 @@
-import { useCallback, useEffect } from 'react';
-import { Mesh, type Material, type Object3D } from 'three';
+import { invalidate } from '@react-three/fiber';
+import { useCallback, useEffect, useLayoutEffect } from 'react';
+import { Line, Mesh, Points, type Material, type Object3D } from 'three';
 import { defaultGraphicsSettings, type Prop } from '@/core/model';
 import { cliffChoice, sideLook } from '@/core/sideLooks';
 import { useAppStore } from '@/state/appStore';
+import type { FogMaterials } from '../materials/playerFog';
 import { createProjectedMaterial, type ProjectionUniforms } from '../materials/projectedMaterial';
 import { useSideSurface, type SideSurface } from '../materials/sideTextures';
 import { useMapRender, type HitTag } from '../mapRenderContext';
-import { noRaycast, useLayerVisible } from '../structures/hooks';
+import { noRaycast, useFogMaterials, useLayerVisible } from '../structures/hooks';
 import { usePropObjects } from './propObjects';
 import { useModel } from './useModel';
 
@@ -19,9 +21,11 @@ interface PropViewProps {
   cliffSlopeDeg: number;
   /** Play views: the pointer passes through to tokens, doors and the ground. */
   passThrough: boolean;
+  fogMaterials: FogMaterials | null;
 }
 
-function PropView({ prop, uniforms, cliff, cliffSlopeDeg, passThrough }: PropViewProps) {
+function PropView(props: PropViewProps) {
+  const { prop, uniforms, cliff, cliffSlopeDeg, passThrough, fogMaterials } = props;
   const model = useModel(prop.asset);
   const register = usePropObjects((s) => s.register);
   const { id, projectMap } = prop;
@@ -38,26 +42,36 @@ function PropView({ prop, uniforms, cliff, cliffSlopeDeg, passThrough }: PropVie
         child.raycast = catchesPointer ? Mesh.prototype.raycast : noRaycast;
       }
     });
+    invalidate();
   }, [model, propShadows, catchesPointer]);
 
-  // Projected props drape the battlemap; steep faces look like cliffs.
-  useEffect(() => {
-    const material =
+  // Projected props drape the battlemap; steep faces look like cliffs. A layout
+  // effect, or one frame would show players a prop they must not see.
+  useLayoutEffect(() => {
+    const projected =
       projectMap && model ? createProjectedMaterial(uniforms, { side: cliff, sideFromSlopeDeg: cliffSlopeDeg }) : null;
-    const originals: [Mesh, Material | Material[]][] = [];
+    const originals: [Mesh | Line | Points, Material | Material[]][] = [];
     model?.traverse((child) => {
-      if (material && child instanceof Mesh) {
-        originals.push([child, child.material]);
-        child.material = material;
+      if (child instanceof Mesh || child instanceof Line || child instanceof Points) {
+        const original: Material | Material[] = child.material;
+        originals.push([child, original]);
+        if (projected && child instanceof Mesh) {
+          child.material = projected;
+        } else if (fogMaterials) {
+          child.material = Array.isArray(original)
+            ? original.map((material) => fogMaterials.of(material))
+            : fogMaterials.of(original);
+        }
       }
     });
+    invalidate();
     return () => {
-      for (const [mesh, original] of originals) {
-        mesh.material = original;
+      for (const [object, original] of originals) {
+        object.material = original;
       }
-      material?.dispose();
+      projected?.dispose();
     };
-  }, [model, projectMap, uniforms, cliff, cliffSlopeDeg]);
+  }, [model, projectMap, uniforms, cliff, cliffSlopeDeg, fogMaterials]);
 
   const ref = useCallback(
     (object: Object3D | null) => {
@@ -85,6 +99,7 @@ function PropView({ prop, uniforms, cliff, cliffSlopeDeg, passThrough }: PropVie
 export function PropLayer() {
   const { map, uniforms, mode } = useMapRender();
   const visible = useLayerVisible('props');
+  const fogMaterials = useFogMaterials();
   const cliff = useSideSurface(sideLook(map.textures, cliffChoice(map)));
   return visible ? (
     <group>
@@ -96,6 +111,7 @@ export function PropLayer() {
           cliff={cliff}
           cliffSlopeDeg={map.terrain.cliffSlopeDeg}
           passThrough={mode !== 'editor'}
+          fogMaterials={fogMaterials}
         />
       ))}
     </group>

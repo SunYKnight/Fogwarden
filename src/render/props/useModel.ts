@@ -8,14 +8,17 @@ import type { Storage } from '@/data/storage';
 import { useAppStore } from '@/state/appStore';
 import { modelSideFiles } from '@/sync/relayClient';
 
+// Long enough to change the map or leave Play and come back without reading
+// every model again.
+const KEEP_UNUSED_MS = 10_000;
+
 interface CachedGltf {
-  /** Longest texture edge; null keeps the stored textures (exports). */
-  maxEdgePx: number | null;
+  key: string;
   load: Promise<GLTF>;
-  /** Set once loaded, so an unused model can be freed. */
-  gltf: GLTF | null;
-  /** Mounted props showing a clone of the scene. */
+  /** Mounted props and running exports showing a clone of the scene. */
   users: number;
+  /** Frees the model a while after its last user let go. */
+  expiry: ReturnType<typeof setTimeout> | undefined;
 }
 
 // One parse per file and texture size; every prop gets its own clone of the scene.
@@ -116,45 +119,62 @@ async function fetchGltf(storage: Storage, asset: AssetRef, url: string, maxEdge
   return gltf;
 }
 
-/** Frees the parsed models of other texture sizes that no prop shows any more. */
-function dropUnused(maxEdgePx: number): void {
-  for (const [key, entry] of loads) {
-    if (entry.users === 0 && entry.maxEdgePx !== null && entry.maxEdgePx !== maxEdgePx) {
-      loads.delete(key);
-      if (entry.gltf) disposeGltf(entry.gltf);
-    }
-  }
+/** Takes `entry` out of the cache, unless a later load of the same file has replaced it. */
+function forget(entry: CachedGltf): void {
+  if (loads.get(entry.key) === entry) loads.delete(entry.key);
 }
 
-function cachedGltf(storage: Storage, asset: AssetRef, url: string, maxEdgePx: number | null): CachedGltf {
+/** The model at `asset`, held until `release`; `maxEdgePx` null keeps the textures as stored. */
+function acquire(storage: Storage, asset: AssetRef, url: string, maxEdgePx: number | null): CachedGltf {
   // Keyed by URL: the same path names another file after a data root switch.
   const key = `${maxEdgePx ?? 'stored'}|${url}`;
-  const cached = loads.get(key);
-  const entry = cached ?? { maxEdgePx, load: fetchGltf(storage, asset, url, maxEdgePx), gltf: null, users: 0 };
-  if (!cached) {
-    loads.set(key, entry);
+  let entry = loads.get(key);
+  if (!entry) {
+    const created = { key, load: fetchGltf(storage, asset, url, maxEdgePx), users: 0, expiry: undefined };
+    loads.set(key, created);
     // A failed load is retried next time; callers still get the error.
-    entry.load.then(
-      (gltf) => {
-        entry.gltf = gltf;
-      },
-      () => loads.delete(key),
-    );
+    created.load.catch(() => forget(created));
+    entry = created;
   }
+  clearTimeout(entry.expiry);
+  entry.users += 1;
   return entry;
 }
 
-/**
- * The parsed glTF/GLB stored at `asset` with textures at most `maxEdgePx` long (null keeps them as stored);
- * clone its scene before adding it anywhere.
- */
-export async function loadGltf(storage: Storage, asset: AssetRef, maxEdgePx: number | null): Promise<GLTF> {
-  return cachedGltf(storage, asset, await storage.assetUrl(asset), maxEdgePx).load;
+function release(entry: CachedGltf): void {
+  entry.users -= 1;
+  if (entry.users === 0) {
+    entry.expiry = setTimeout(() => {
+      forget(entry);
+      // A load that failed left nothing to free; its users got the error.
+      entry.load.then(disposeGltf, () => undefined);
+    }, KEEP_UNUSED_MS);
+  }
+}
+
+/** Models for an export, with their textures as stored whatever the graphics settings. */
+export interface ExportModels {
+  /** A fresh clone of the scene of the glTF/GLB stored at `asset`. */
+  model(asset: AssetRef): Promise<Object3D>;
+  /** Lets go of every model; the clones must not be used afterwards. */
+  release(): void;
+}
+
+export function exportModels(storage: Storage): ExportModels {
+  const held: CachedGltf[] = [];
+  return {
+    model: async (asset) => {
+      const entry = acquire(storage, asset, await storage.assetUrl(asset), null);
+      held.push(entry);
+      return clone((await entry.load).scene);
+    },
+    release: () => held.splice(0).forEach(release),
+  };
 }
 
 /**
  * Shadow-receiving clone of a stored glTF/GLB model's scene, or null while it loads. A new texture size
- * setting loads the model again and frees the old one once no prop shows it.
+ * setting loads the model again; a model no prop shows any more is freed.
  */
 export function useModel(asset: AssetRef): Object3D | null {
   const repository = useAppStore((s) => s.repository);
@@ -172,9 +192,7 @@ export function useModel(asset: AssetRef): Object3D | null {
     repository.storage
       .assetUrl({ area, path })
       .then((url) => {
-        held = cancelled ? null : cachedGltf(repository.storage, { area, path }, url, textureSizePx);
-        if (held) held.users += 1;
-        dropUnused(textureSizePx);
+        held = cancelled ? null : acquire(repository.storage, { area, path }, url, textureSizePx);
         return held?.load ?? null;
       })
       .then((gltf) => {
@@ -189,11 +207,7 @@ export function useModel(asset: AssetRef): Object3D | null {
       .catch(reportError);
     return () => {
       cancelled = true;
-      if (held) {
-        held.users -= 1;
-        // The setting already holds the new size when the old model lets go.
-        dropUnused(useAppStore.getState().settings?.graphics.textureSizePx ?? defaultGraphicsSettings().textureSizePx);
-      }
+      if (held) release(held);
     };
   }, [area, path, textureSizePx, repository, reportError]);
 

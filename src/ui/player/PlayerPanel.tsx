@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { RollMode } from '@/core/rules/dice';
-import type { PlayerEncounter, PlayerSheet, SyncPayload } from '@/sync/protocol';
+import type { PlayerEncounter, PlayerSheet } from '@/sync/protocol';
 import { AssetImage } from '../components/AssetImage';
 import { Button, Icon, Tabs, type TabSpec } from '../kit';
 import { InitiativePrompt } from './actions/InitiativePrompt';
@@ -8,6 +8,7 @@ import { TurnHelper } from './actions/TurnHelper';
 import { PictureUpload, type UploadTarget } from './PictureUpload';
 import { PlayerChat } from './PlayerChat';
 import { DiceTab, usePlayerRoll } from './PlayerDice';
+import type { PlayerSend } from './playerSend';
 import { PlayerSheetTab } from './PlayerSheet';
 import { VolumeControl } from './PlayerSound';
 import { sheetDetails, usePlayerStore } from './playerStore';
@@ -27,7 +28,7 @@ const OPEN_ABOVE_PX = 700;
 export function PlayerPanel(props: {
   encounter: PlayerEncounter;
   sheet: PlayerSheet;
-  send: (payload: SyncPayload) => void;
+  send: PlayerSend;
   uploadTo: UploadTarget | null;
 }) {
   const { encounter, sheet, send, uploadTo } = props;

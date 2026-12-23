@@ -7,12 +7,13 @@ import { wallPieces, type WallPiece } from '@/core/geometry/walls';
 import { sideLook, wallChoice } from '@/core/sideLooks';
 import type { HeightField } from '@/core/terrain/heightfield';
 import { useEncounterUi } from '@/ui/encounter/encounterUiStore';
+import type { FogMaterials } from '../materials/playerFog';
 import { createProjectedMaterial, type ProjectionUniforms } from '../materials/projectedMaterial';
 import { useSideSurface } from '../materials/sideTextures';
 import { useMapRender, type HitTag, type RenderMode } from '../mapRenderContext';
 import { CUTAWAY_WALL_FT, useCutaway } from '../viewOptions';
 import { useOpeningStates } from '../useOpeningStates';
-import { noRaycast, useDisposable, useLayerVisible } from './hooks';
+import { noRaycast, useDisposable, useFogMaterials, useLayerVisible } from './hooks';
 import {
   GLASS,
   IRON,
@@ -53,10 +54,12 @@ interface OpeningFillProps {
   terrain: HeightField;
   uniforms: ProjectionUniforms;
   textures: MapTexture[] | undefined;
+  fogMaterials: FogMaterials | null;
 }
 
 /** What fills a hole in the wall: door leaf, pane, bars or a pick box. */
-function OpeningFill({ wall, piece, opening, state, mode, terrain, uniforms, textures }: OpeningFillProps) {
+function OpeningFill(props: OpeningFillProps) {
+  const { wall, piece, opening, state, mode, terrain, uniforms, textures, fogMaterials } = props;
   const hovered = useEncounterUi((s) => s.hover?.kind === 'opening' && s.hover.id === opening.id);
   const secretTint = opening.secret && mode !== 'player';
   const side = useSideSurface(sideLook(textures, openingFillChoice(opening, wall)));
@@ -78,7 +81,12 @@ function OpeningFill({ wall, piece, opening, state, mode, terrain, uniforms, tex
     }
     return created;
   }, [uniforms, side, secretTint, leafWidthFt, leafHeightFt]);
-  const materials: Record<OpeningPartMaterial, Material> = { fill, glass: GLASS, iron: IRON, hit: HIT_ONLY };
+  const materials: Record<OpeningPartMaterial, Material> = {
+    fill,
+    glass: fogMaterials?.of(GLASS) ?? GLASS,
+    iron: fogMaterials?.of(IRON) ?? IRON,
+    hit: HIT_ONLY,
+  };
   const hit: HitTag = { kind: 'opening', id: opening.id };
   // Local frame: x along the wall from the hinge, y up from the sill.
   const top = wall.heightFt - opening.sillFt + OUTLINE_LIFT_FT;
@@ -144,10 +152,11 @@ interface WallViewProps {
   terrainVersion: number;
   uniforms: ProjectionUniforms;
   textures: MapTexture[] | undefined;
+  fogMaterials: FogMaterials | null;
 }
 
 function WallView(props: WallViewProps) {
-  const { wall, corners, openings, states, mode, terrain, terrainVersion, uniforms, textures } = props;
+  const { wall, corners, openings, states, mode, terrain, terrainVersion, uniforms, textures, fogMaterials } = props;
   // Players see a shut secret door as plain wall.
   const solidKey = openings
     .filter((o) => mode === 'player' && o.secret && states[o.id] !== 'open')
@@ -195,6 +204,7 @@ function WallView(props: WallViewProps) {
                 terrain={terrain}
                 uniforms={uniforms}
                 textures={textures}
+                fogMaterials={fogMaterials}
               />,
             ]
           : [],
@@ -208,6 +218,7 @@ export function StructureLayer() {
   const { map, terrain, settledTerrainVersion, uniforms, mode } = useMapRender();
   const visible = useLayerVisible('walls');
   const states = useOpeningStates();
+  const fogMaterials = useFogMaterials();
   const corners = useMemo(() => new Map(map.walls.map((w) => [w.id, wallCorners(w, map.walls)])), [map.walls]);
   const openingsByWall = useMemo(() => Map.groupBy(map.openings, (o) => o.wallId), [map.openings]);
   return visible ? (
@@ -224,6 +235,7 @@ export function StructureLayer() {
           terrainVersion={settledTerrainVersion}
           uniforms={uniforms}
           textures={map.textures}
+          fogMaterials={fogMaterials}
         />
       ))}
     </group>

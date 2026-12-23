@@ -13,9 +13,11 @@ import {
 import { cleanHistory, listHistory, openHistoryFolder, restoreHistory } from '@/data/tauriStorage';
 import { reloadSounds } from '@/sound/soundStore';
 import { useAppStore } from '@/state/appStore';
-import { flushEncounter } from '@/state/autosave';
+import { refreshPlayMap } from '@/state/autosave';
 import { useCalendarStore } from '@/state/calendarStore';
 import { useLibraryStore } from '@/state/libraryStore';
+import { flushPendingWrites } from '@/state/pendingWrites';
+import { resetPlayerData } from '@/sync/playerData';
 import { SelectField } from '../components/fields';
 import { reloadActiveEncounter } from '../encounter/useActiveEncounter';
 import { Button, confirmDialog } from '../kit';
@@ -44,6 +46,11 @@ interface Loaded {
 const CLEAN_DAYS = ['1', '7', '14'] as const;
 type CleanDays = (typeof CLEAN_DAYS)[number];
 
+const ACTION_TEXTS = {
+  restore: { heading: 'replaced by a restore', noun: 'restore' },
+  removal: { heading: 'deleted, or replaced by an import', noun: 'deletion' },
+};
+
 function formatBytes(bytes: number): string {
   const units = ['bytes', 'KB', 'MB', 'GB'];
   const power = Math.min(units.length - 1, Math.floor(Math.log10(Math.max(bytes, 1)) / 3));
@@ -51,7 +58,7 @@ function formatBytes(bytes: number): string {
 }
 
 function folderView(folder: string, documents: DocumentView[]): FolderView {
-  const { day, restoredAt } = historyFolderTime(folder);
+  const { day, action } = historyFolderTime(folder);
   const [year, month, date] = day.split('-').map(Number);
   const when = new Date(year!, month! - 1, date!).toLocaleDateString(undefined, {
     weekday: 'short',
@@ -59,11 +66,12 @@ function folderView(folder: string, documents: DocumentView[]): FolderView {
     month: 'short',
     year: 'numeric',
   });
-  return restoredAt
+  const texts = action && ACTION_TEXTS[action.cause];
+  return texts
     ? {
         folder,
-        heading: `${when}, ${restoredAt}: replaced by a restore`,
-        before: `before the restore at ${restoredAt} on ${when}`,
+        heading: `${when}, ${action.time}: ${texts.heading}`,
+        before: `before the ${texts.noun} at ${action.time} on ${when}`,
         documents,
       }
     : { folder, heading: when, before: `before the changes of ${when}`, documents };
@@ -99,8 +107,15 @@ async function reloadRestored(doc: HistoryDocument): Promise<void> {
     useAppStore.setState({ settings: await app.repository.loadSettings() });
   }
   await useLibraryStore.getState().refreshAll();
-  if (doc.kind === 'encounter' || doc.kind === 'map') {
+  if (doc.kind === 'encounter') {
     await reloadActiveEncounter();
+  }
+  if (doc.kind === 'map') {
+    await refreshPlayMap();
+  }
+  // Player notes, sheets and requests are read again when next needed.
+  if (doc.main.startsWith('campaigns/') && doc.main.split('/')[2] === 'players') {
+    resetPlayerData();
   }
   if (doc.kind === 'sounds') {
     await reloadSounds();
@@ -124,8 +139,8 @@ async function restoreDocument(listing: HistoryListing, folder: FolderView, view
     confirmLabel: 'Restore',
   });
   if (ok) {
-    // A pending autosave of the open encounter would overwrite the restore.
-    await flushEncounter();
+    // A pending save of the document would overwrite the restore.
+    await flushPendingWrites();
     await restoreHistory(plan);
     await reloadRestored(view.doc);
     useAppStore.getState().notify(`Restored "${view.name}" as it was ${folder.before}`);
@@ -182,8 +197,9 @@ export function HistorySection() {
   return (
     <div className="col">
       <p className="muted small">
-        Before the app changes or deletes a file, it keeps the previous version: the first one each day, for 30 days and
-        at most 2 GB (today&apos;s always stay). They are plain files in the history folder.
+        Before the app changes or deletes a file, it keeps the previous version: the first one each day and what a
+        deletion or restore replaced, for 30 days and at most 2 GB (today&apos;s always stay). They are plain files in
+        the history folder.
       </p>
       <div className="row wrap">
         <span className="grow">

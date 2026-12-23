@@ -1,0 +1,956 @@
+/* Page basics */
+button.primary {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+}
+
+/* Initiative */
+.side-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+}
+
+/* Monitor test window */
+.identify-screen {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 20px;
+}
+
+.identify-number {
+  font-size: 120px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* The map stage, and a character's own panel beside it (over it on phones). */
+.player-app {
+  position: relative;
+  height: 100%;
+  display: flex;
+  background: #000;
+  /* Holding a finger pings: no selection, no menus. */
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.player-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+/*
+ * Bottom of the player view: the tools stack bottom left, the status bottom right. Where both do not fit side by
+ * side the status wraps below the tools, so neither covers the other.
+ */
+.player-bottom {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.player-status {
+  margin-left: auto;
+  padding: 4px 10px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.6);
+  color: var(--fg-muted);
+  font-size: 13px;
+}
+
+/* Turn order across the top of the map; `compact` on a character's own screen. */
+.turn-order {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 24px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+/* Room for the labelled ruler and "Find me" at the left. */
+.turn-order.compact {
+  max-width: calc(100% - 280px);
+}
+
+/* The collapsed panel card sits top right; the centred strip keeps clear. */
+@media (min-width: 701px) {
+  .player-app:has(.player-panel:not(.open)) .turn-order.compact {
+    max-width: calc(100% - 700px);
+  }
+}
+
+.initiative-ribbon {
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 10px;
+  list-style: none;
+  background: rgba(0, 0, 0, 0.65);
+  border-radius: 10px;
+  font-size: 22px;
+}
+
+.compact .initiative-ribbon {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 4px 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  font-size: 14px;
+  pointer-events: auto;
+}
+
+.ribbon-round {
+  flex: none;
+  color: var(--fg-muted);
+  padding: 2px 8px;
+}
+
+.ribbon-entry {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  color: var(--fg);
+}
+
+.compact .ribbon-entry {
+  gap: 6px;
+  padding: 2px 8px;
+}
+
+.compact .ribbon-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ribbon-entry.own {
+  font-weight: 700;
+}
+
+.ribbon-entry.next {
+  border-color: rgba(212, 162, 76, 0.5);
+  border-style: dashed;
+}
+
+.ribbon-entry.active {
+  border-color: var(--accent);
+  border-style: solid;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.next-up {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.75);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Player panel: sheet, dice, roll history */
+.player-panel {
+  flex: none;
+  width: 380px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-raised);
+  border-left: 1px solid var(--border);
+  touch-action: auto;
+  user-select: text;
+}
+
+/* Collapsed on a laptop: a card over the map's corner, the map gets the width. */
+.player-panel:not(.open) {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 320px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(21, 23, 28, 0.92);
+}
+
+.player-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 8px 8px 10px;
+}
+
+.player-portrait {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-input);
+  object-fit: cover;
+  color: var(--fg-muted);
+}
+
+.player-panel-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.player-panel-title strong {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Open beside the map the chevron points to the right edge it hides at. */
+.player-panel.open .player-panel-toggle svg {
+  transform: rotate(-90deg);
+}
+
+.sheet-summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fg-muted);
+  font-size: 13px;
+}
+
+.player-panel > .kit-tabs {
+  flex-shrink: 0;
+  padding: 0 8px;
+}
+
+.player-panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.player-panel-body.dice {
+  gap: 12px;
+  padding: 12px;
+}
+
+.player-roll-problem {
+  padding: 0 12px 12px;
+}
+
+.player-panel-body.dice .player-roll-problem {
+  padding: 0;
+}
+
+.sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+
+.sheet-hp {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sheet-chips .chip {
+  text-transform: capitalize;
+}
+
+.sheet-saves,
+.sheet-slots {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sheet-slot-level {
+  width: 64px;
+  color: var(--fg-muted);
+}
+
+.sheet-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.sheet-dots .dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+}
+
+.sheet-dots .dot.filled {
+  background: var(--accent);
+}
+
+.sheet-dice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sheet-dice button {
+  min-height: 36px;
+}
+
+/* Own rolls in the accent colour, shared ones like their chat lines. */
+.roll-history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.roll-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px;
+  border-left: 3px solid #3d8bfd;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.roll-entry.own {
+  border-color: var(--accent);
+}
+
+.roll-total {
+  flex: none;
+  min-width: 2.5ch;
+  font-size: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The sheet's own parts: smaller, and they scroll sideways on a phone. */
+.player-panel-body .kit-tabs {
+  flex-shrink: 0;
+  overflow-x: auto;
+  padding: 0 8px;
+  scrollbar-width: thin;
+}
+
+.player-panel-body .kit-tab {
+  font-size: 13px;
+}
+
+.player-panel .kit-tab {
+  min-height: 40px;
+}
+
+/* Phones: the panel is a bottom sheet the thumb reaches; collapsed it is its header. */
+@media (max-width: 700px) {
+  .player-panel,
+  .player-panel:not(.open) {
+    position: absolute;
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    border: 1px solid var(--border);
+    border-radius: 12px 12px 0 0;
+    background: rgba(21, 23, 28, 0.97);
+  }
+
+  /* A fixed height, so switching tabs does not make the sheet jump. */
+  .player-panel.open {
+    height: 75%;
+  }
+
+  .player-panel .player-panel-toggle svg {
+    transform: rotate(180deg);
+  }
+
+  .player-panel.open .player-panel-toggle svg {
+    transform: none;
+  }
+
+  .player-app:has(.player-panel) .player-bottom {
+    bottom: 68px;
+  }
+
+  /* An open panel takes the bottom; only a broken link still shows, on top. */
+  .player-app:has(.player-panel.open) .player-bottom {
+    top: 56px;
+    bottom: auto;
+  }
+
+  .player-app:has(.player-panel.open) .player-tools,
+  .player-app:has(.player-panel.open) .player-status:not(.problem),
+  .player-map-hint {
+    display: none;
+  }
+}
+
+/* In the panel header: the button sits by the portrait, its answer below. */
+.picture-upload {
+  display: contents;
+}
+
+.picture-upload-status {
+  order: 1;
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.picture-upload-status progress {
+  flex: 1;
+}
+
+/* Sized by its text, not by the half width left of its centred anchor. */
+.turn-banner {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 24px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 24px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 26px;
+  font-weight: 700;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  animation: turn-pulse 1.6s ease-in-out infinite;
+  width: max-content;
+}
+
+@keyframes turn-pulse {
+  50% {
+    box-shadow: 0 0 0 8px rgba(212, 162, 76, 0.35);
+  }
+}
+
+/* The ruler button top left of the map, its hint below it. */
+.player-map-tools {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.player-map-tools .btn {
+  padding: 8px;
+}
+
+.player-map-tools .btn:not(.active),
+.player-tools .btn {
+  background: rgba(21, 23, 28, 0.92);
+  border: 1px solid var(--border);
+}
+
+.player-map-hint {
+  padding: 4px 10px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.6);
+  font-size: 13px;
+}
+
+/* A roll's total, big over the map for a moment. */
+.dice-overlay {
+  position: absolute;
+  top: 30%;
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  padding: 14px 28px;
+  border: 2px solid #3d8bfd;
+  border-radius: 16px;
+  background: rgba(0, 0, 0, 0.8);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  animation: dice-pop 1.5s ease-out forwards;
+}
+
+.dice-overlay.own {
+  border-color: var(--accent);
+}
+
+.dice-overlay .icon {
+  animation: dice-spin 0.5s ease-out;
+}
+
+.dice-overlay-total {
+  font-size: 72px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.dice-overlay-what {
+  max-width: 320px;
+  color: var(--fg-muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+@keyframes dice-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.6);
+  }
+
+  15% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.08);
+  }
+
+  25% {
+    transform: translate(-50%, -50%) scale(1);
+  }
+
+  80% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes dice-spin {
+  from {
+    transform: rotate(-200deg);
+  }
+
+  to {
+    transform: none;
+  }
+}
+
+/* Still shown for its moment, without movement. */
+@media (prefers-reduced-motion: reduce) {
+  .dice-overlay,
+  .dice-overlay .icon {
+    animation: none;
+  }
+}
+
+.handout-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.7);
+  touch-action: auto;
+}
+
+.handout-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: min(960px, 100%);
+  max-height: 100%;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+}
+
+.handout-media {
+  max-width: 100%;
+  max-height: calc(100vh - 120px);
+  object-fit: contain;
+  min-height: 0;
+}
+
+.handout-text {
+  max-width: 70ch;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  font-size: 18px;
+  line-height: 1.5;
+  user-select: text;
+}
+
+/* Sound */
+
+/* The volume slider in its popover; the speaker button opens it. */
+.player-volume {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--fg-muted);
+}
+
+.player-volume input {
+  width: 140px;
+}
+
+.player-volume-value {
+  min-width: 4ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.sound-unlock {
+  padding: 8px 14px;
+  border: none;
+  border-radius: 16px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.interlude {
+  position: absolute;
+  inset: 0;
+  background: #000;
+  z-index: 20;
+}
+
+.interlude video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* Bottom left of the map: the volume without a panel, "Tap to enable sound". */
+.player-tools {
+  max-width: min(360px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.player-tools > * {
+  pointer-events: auto;
+}
+
+/* The Chat tab: lines fill the panel, the message box stays at its bottom. */
+.player-chat {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+}
+
+.player-chat .chat-lines {
+  flex: 1;
+}
+
+.player-notice {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 24px);
+  padding: 6px 14px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.75);
+  pointer-events: none;
+}
+
+.sheet-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Players' own conditions and initiative */
+.self-effects {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.self-effects .chip {
+  text-transform: capitalize;
+}
+
+.self-effects-spell {
+  flex: 1;
+  min-width: 120px;
+}
+
+/* Asked for, not yet accepted by the DM. */
+.self-effects .asked {
+  border-style: dashed;
+  border-color: var(--accent);
+  font-style: italic;
+}
+
+.initiative-prompt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+
+/* Turn helper, initiative result, conditions, quick rolls */
+.turn-banner > .icon {
+  flex: none;
+}
+
+/* "Your turn" stays whole; a long name shortens below it. */
+.turn-banner-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.15;
+}
+
+.turn-banner-title {
+  white-space: nowrap;
+}
+
+.turn-banner-name {
+  overflow: hidden;
+  font-size: 0.6em;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 700px) {
+  .player-map-tools {
+    max-width: calc(100% - 24px);
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  /* Below the map tools, the banner below the strip. */
+  .turn-order.compact {
+    top: 60px;
+    max-width: calc(100% - 24px);
+  }
+
+  .turn-banner {
+    padding: 8px 16px;
+    font-size: 20px;
+    top: 104px;
+  }
+}
+
+.turn-helper {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 8px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+
+.turn-helper-steps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 12px;
+}
+
+.turn-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+}
+
+.turn-step input {
+  width: 20px;
+  height: 20px;
+}
+
+.turn-step.used .term {
+  color: var(--fg-muted);
+  text-decoration: line-through;
+}
+
+.initiative-result {
+  color: var(--accent);
+  font-size: 20px;
+}
+
+.sheet-hp-row {
+  display: grid;
+  grid-template-columns: 64px auto auto;
+  justify-content: start;
+  align-items: center;
+  gap: 8px;
+}
+
+.self-effects .sheet-chips .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+}
+
+.condition-picker {
+  display: flex;
+  flex-direction: column;
+  max-width: min(360px, calc(100vw - 48px));
+}
+
+.condition-option {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.condition-option strong {
+  text-transform: capitalize;
+}
+
+.quick-roll-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.quick-roll-group h4 {
+  margin: 4px 0 0;
+  color: var(--fg-muted);
+  font-size: 13px;
+}
+
+.quick-rolls {
+  gap: 6px;
+}
+
+.quick-roll {
+  min-height: 36px;
+  white-space: nowrap;
+}
+
+/* To hit and damage of one attack read as one control. */
+.quick-attack {
+  display: inline-flex;
+}
+
+.quick-attack .quick-roll:not(:last-child) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.quick-attack .quick-roll + .quick-roll {
+  margin-left: -1px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  color: var(--fg-muted);
+}
+
+/* The shared party view on a phone: the turn order starts below the map tools too. */
+@media (max-width: 700px) {
+  .turn-order {
+    top: 60px;
+  }
+
+  .initiative-ribbon {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+    font-size: 14px;
+  }
+}
+
+/* Spell and item texts on the player's sheet */
+
+/* A finger needs more than a line of text to hit a name. */
+.player-reference-link {
+  min-height: 32px;
+}
+
+/* Fits a 390 px phone: the popover adds 13 px of padding and border on each
+   side and keeps 8 px to the screen edges. */
+.player-reference {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(340px, calc(100vw - 42px));
+  max-height: min(70vh, 520px);
+}
+
+/* Only the text scrolls, so the name and Close stay in reach. */
+.player-reference-text {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}

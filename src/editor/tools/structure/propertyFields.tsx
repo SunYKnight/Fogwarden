@@ -77,7 +77,8 @@ function RegionSoundFields({ sound, onChange }: { sound: RegionSound; onChange: 
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
     const asset = await useAppStore.getState().repository.importMapAsset(map.id, file.name, bytes);
-    onChange('Region sound', { sound: { ...sound, asset } });
+    // The file lies with the map it was picked for, not the one open by now.
+    if (useEditorStore.getState().map?.id === map.id) onChange('Region sound', { sound: { ...sound, asset } });
   };
   return (
     <>

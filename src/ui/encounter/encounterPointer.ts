@@ -1,6 +1,6 @@
 import type { AreaShape, MapPoint, OpeningState } from '@/core/model';
 import type { MapPointerEvent } from '@/render/mapRenderContext';
-import { snapTokenPoint } from '@/render/tokens/tokenPlacement';
+import { dragTokenPoint, snapTokenPoint } from '@/render/tokens/tokenPlacement';
 import { currentCombatant } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
 import { placeTemplate } from './areaCommands';
@@ -23,9 +23,14 @@ export function directionDeg(from: MapPoint, to: MapPoint): number {
 function snapFor(combatantId: string, point: MapPoint, from: MapPoint | null): MapPoint | null {
   const { encounter, map, terrain } = useEncounterStore.getState();
   const combatant = encounter?.combatants.find((c) => c.id === combatantId);
-  const snapped = combatant && map && terrain && snapTokenPoint(point, combatant.size, map.grid, terrain);
-  const aboveGround = from && terrain ? from.elevationFt - terrain.sample(from.x, from.y) : 0;
-  return snapped ? { ...snapped, elevationFt: snapped.elevationFt + aboveGround } : null;
+  const placed =
+    combatant &&
+    map &&
+    terrain &&
+    (from
+      ? dragTokenPoint(from, point, combatant.size, map, terrain)
+      : snapTokenPoint(point, combatant.size, map, terrain));
+  return placed || null;
 }
 
 /** Click toggles open/closed; Shift+click locks or unlocks. Locked doors don't open with a plain click. */
@@ -94,7 +99,7 @@ function selectPointer(event: MapPointerEvent): void {
     toggleLight(hit.id);
   } else if (primaryDown && !ui.targeting) {
     // While targeting, a click beside a token keeps the attack waiting.
-    useEncounterUi.setState({ groupIds: [], quickAmount: '' });
+    useEncounterUi.setState({ groupIds: [] });
     store.select(null);
   } else if (event.type === 'move' && point && ui.drag) {
     // Moves inside one square snap to the same spot; no re-render for those.
@@ -143,5 +148,5 @@ export function handleEncounterPointer(event: MapPointerEvent): void {
 /** Centre of the grid square under `point`, on the ground; areas start there. */
 function squareCentre(point: MapPoint): MapPoint {
   const { map, terrain } = useEncounterStore.getState();
-  return map && terrain ? snapTokenPoint(point, 'medium', map.grid, terrain) : point;
+  return map && terrain ? snapTokenPoint(point, 'medium', map, terrain) : point;
 }

@@ -1,3 +1,5 @@
+import { groundAt } from '../geometry/ground';
+import { propVolume } from '../geometry/propVolume';
 import { pointInPolygon, wallSegments } from '../geometry/walls';
 import type { LightLevel, Vec2 } from '../model/common';
 import type { CreatureSize } from '../model/creature';
@@ -21,7 +23,7 @@ const EYE_HEIGHT_FT: Record<CreatureSize, number> = {
 
 export type VisionMap = Pick<
   BattleMap,
-  'grid' | 'walls' | 'openings' | 'rooms' | 'regions' | 'lights' | 'ambientLight'
+  'grid' | 'walls' | 'openings' | 'rooms' | 'regions' | 'lights' | 'props' | 'ambientLight'
 >;
 export type VisionCombatant = Pick<Combatant, 'id' | 'position' | 'size' | 'senses' | 'visionSource' | 'light'>;
 
@@ -105,12 +107,6 @@ function visionBlockers(
   return result;
 }
 
-/** Floor height under a point: the last elevated room floor, as in `groundHeights`, else the terrain. */
-function groundAt(map: VisionMap, terrain: HeightField, p: Vec2): number {
-  const room = map.rooms.findLast((r) => r.floorFt !== null && pointInPolygon(p, r.polygon));
-  return room?.floorFt ?? terrain.sample(p.x, p.y);
-}
-
 function polygonCells(polygon: Vec2[], size: FogSize, visit: (index: number) => void): void {
   const xs = polygon.map((p) => p.x);
   const ys = polygon.map((p) => p.y);
@@ -124,7 +120,7 @@ function polygonCells(polygon: Vec2[], size: FogSize, visit: (index: number) => 
   }
 }
 
-/** Floor height per cell centre: elevated room floors over the terrain. */
+/** `groundAt` per cell centre, testing each room's cells once: the last room wins. */
 function groundHeights(map: VisionMap, terrain: HeightField, size: FogSize): Float32Array {
   const ground = new Float32Array(size.cellsX * size.cellsY);
   for (let i = 0; i < ground.length; i++) {
@@ -328,7 +324,7 @@ export function visionAreas(markers: readonly AreaMarker[]): VisionArea[] {
 /**
  * Cells each vision source sees now (FOG_VISIBLE, else 0) by combatant id, row-major from the north-west
  * corner at `cellsPerSquare` cells per grid square. A cell is seen when the ray from the source's eye to the
- * cell passes walls, terrain and fog and the source can perceive the cell's light level at that distance.
+ * cell passes walls, props, terrain and fog and the source can perceive the cell's light level at that distance.
  * Light is shared: a torch carried by one source lights cells for every source that has line of sight to them.
  */
 export function computeVisibility(
@@ -344,13 +340,15 @@ export function computeVisibility(
   const sources = state.combatants.filter((c) => c.visionSource && c.position);
   const sightBlockers = visionBlockers(map, terrain, state.openingStates, 'blocksSight');
   const lightBlockers = visionBlockers(map, terrain, state.openingStates, 'blocksLight');
+  // Props that hide what is behind them also throw its shadow.
+  const props = map.props.filter((p) => p.occludesSight).flatMap((p) => propVolume(p) ?? []);
   const points = [...lights, ...sources.map((c) => c.position!)];
-  const sight = new RayGrid(bounds(map, sightBlockers, points), BUCKET_FT, terrain, sightBlockers);
-  const light = new RayGrid(bounds(map, lightBlockers, points), BUCKET_FT, terrain, lightBlockers);
+  const sight = new RayGrid(bounds(map, sightBlockers, points), BUCKET_FT, terrain, sightBlockers, props);
+  const light = new RayGrid(bounds(map, lightBlockers, points), BUCKET_FT, terrain, lightBlockers, props);
   const fog = veil(map, areas, size);
   const eyeBlockers = fog ? [...sightBlockers, ...fog.rims] : sightBlockers;
-  // Eyes stop at fog too; without any they share the walls-only grid.
-  const eyes = fog ? new RayGrid(bounds(map, eyeBlockers, points), BUCKET_FT, terrain, eyeBlockers) : sight;
+  // Eyes stop at fog too; without any they share the grid without it.
+  const eyes = fog ? new RayGrid(bounds(map, eyeBlockers, points), BUCKET_FT, terrain, eyeBlockers, props) : sight;
   const levels = lightLevels(map, areas, size, ground, lights, light);
   const bySource = new Map<string, Uint8Array<ArrayBuffer>>();
   for (const source of sources) {

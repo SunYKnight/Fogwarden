@@ -1,3 +1,4 @@
+import { invalidate } from '@react-three/fiber';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { DoubleSide, type BufferGeometry } from 'three';
 import { cliffChoice, sideLook } from '@/core/sideLooks';
@@ -17,7 +18,7 @@ export function TerrainLayer() {
   const cliff = useSideSurface(sideLook(map.textures, cliffChoice(map)));
 
   const material = useMemo(() => {
-    const created = createProjectedMaterial(uniforms, { side: cliff, sideFromSlopeDeg: cliffSlopeDeg });
+    const created = createProjectedMaterial(uniforms, { side: cliff, sideFromSlopeDeg: cliffSlopeDeg, ground: true });
     created.side = DoubleSide;
     return created;
   }, [uniforms, cliff, cliffSlopeDeg]);
@@ -43,6 +44,7 @@ export function TerrainLayer() {
       updateTerrainGeometry(geometry, terrain);
     }
     written.current = { geometry, terrain, version: terrainVersion };
+    invalidate();
   }, [geometry, terrain, terrainVersion]);
 
   useEffect(() => () => material.dispose(), [material]);

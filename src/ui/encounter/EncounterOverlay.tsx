@@ -44,11 +44,11 @@ function DragOverlay() {
   const rule = useDiagonalRule();
   const difficult = useMemo(() => difficultSquares(fullMap ?? map, markers ?? []), [fullMap, map, markers]);
   const moved = drag && (drag.from.x !== drag.to.x || drag.from.y !== drag.to.y);
-  const leg = drag && moveCostFt(drag.from, drag.to, map.grid, rule, difficult);
+  const leg = drag && combatant && moveCostFt(drag.from, drag.to, combatant.size, map.grid, rule, difficult);
   // The turn's total matters for speed; this drag alone may be its second leg.
   const turn =
-    drag && current === drag.combatantId && turnStart
-      ? moveCostFt(turnStart, drag.to, map.grid, rule, difficult)
+    drag && combatant && current === drag.combatantId && turnStart
+      ? moveCostFt(turnStart, drag.to, combatant.size, map.grid, rule, difficult)
       : null;
   const total = turn === null || turn.feet === leg?.feet ? '' : ` · ${turn.feet} ft this turn`;
   const caption = leg ? `${moveCostLabel(leg)}${total}` : '';
@@ -84,7 +84,7 @@ function PlacingOverlay() {
   const token = useCombatantToken(combatant);
   const icon = useCombatantTypeIcon(combatant?.creature);
   const { map, terrain } = useMapRender();
-  const position = combatant && pointer && snapTokenPoint(pointer, combatant.size, map.grid, terrain);
+  const position = combatant && pointer && snapTokenPoint(pointer, combatant.size, map, terrain);
   return combatant && position ? (
     <TokenView {...combatant} token={token} icon={icon} position={position} health={null} ghost interactive={false} />
   ) : null;

@@ -37,7 +37,7 @@ type CreateSocket = (url: string) => WebSocket;
 
 /**
  * WebSocket that reconnects with backoff until closed, or until the server closes it because its link was
- * withdrawn. Text sent while disconnected is dropped.
+ * withdrawn. Text sent while disconnected is dropped, which `send` reports.
  */
 export class ReconnectingSocket {
   private readonly connectionHandlers = new Set<(open: boolean) => void>();
@@ -90,10 +90,12 @@ export class ReconnectingSocket {
     }
   }
 
-  send(text: string): void {
-    if (this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(text);
+  send(text: string): boolean {
+    const open = this.socket?.readyState === WebSocket.OPEN;
+    if (open) {
+      this.socket!.send(text);
     }
+    return open;
   }
 
   watchConnection(handler: (open: boolean) => void): () => void {
@@ -110,20 +112,32 @@ export class ReconnectingSocket {
 }
 
 /**
+ * How a player's link stands. `revoked`: the DM withdrew it, the transport stays closed. `outdated`: the DM app
+ * speaks another protocol version than this page, which only a reload fixes.
+ */
+export type LinkState = 'open' | 'closed' | 'revoked' | 'outdated';
+
+/**
  * Player side of the LAN server's or the relay's `/ws`. Every (re)connect announces itself with `hello`, which
  * makes the DM resend everything of this link's view except the map this transport last delivered.
  */
 export class WebSocketTransport implements SyncTransport {
   private readonly handlers = new Set<(payload: SyncPayload) => void>();
+  private readonly linkHandlers = new Set<(state: LinkState) => void>();
   private readonly socket: ReconnectingSocket;
   private mapRevision: number | undefined;
+  private connected = false;
+  private outdated = false;
 
   constructor(url: string, createSocket: CreateSocket = (u) => new WebSocket(u)) {
     this.socket = new ReconnectingSocket(url, createSocket, {
       open: () => this.send({ type: 'hello', mapRevision: this.mapRevision }),
       text: (data) => {
         const message = dmMessageSchema.parse(JSON.parse(data));
-        if (accept(message, 'player')) {
+        if (message.from === 'dm' && message.protocol !== SYNC_PROTOCOL_VERSION && !this.outdated) {
+          this.outdated = true;
+          this.notifyLink();
+        } else if (accept(message, 'player')) {
           this.mapRevision = message.payload.type === 'map' ? message.payload.revision : this.mapRevision;
           for (const handler of this.handlers) {
             handler(message.payload);
@@ -131,16 +145,26 @@ export class WebSocketTransport implements SyncTransport {
         }
       },
     });
+    this.socket.watchConnection((open) => {
+      this.connected = open;
+      this.notifyLink();
+    });
   }
 
-  /** The DM withdrew this link; the transport stays closed. */
-  get revoked(): boolean {
-    return this.socket.revoked;
+  private get state(): LinkState {
+    return this.socket.revoked ? 'revoked' : this.outdated ? 'outdated' : this.connected ? 'open' : 'closed';
   }
 
-  send(payload: SyncPayload): void {
+  private notifyLink(): void {
+    for (const handler of this.linkHandlers) {
+      handler(this.state);
+    }
+  }
+
+  // The DM app ignores requests of another version, so they count as unsent.
+  send(payload: SyncPayload): boolean {
     const message: SyncMessage = { protocol: SYNC_PROTOCOL_VERSION, from: 'player', payload };
-    this.socket.send(JSON.stringify(message));
+    return !this.outdated && this.socket.send(JSON.stringify(message));
   }
 
   subscribe(handler: (payload: SyncPayload) => void): () => void {
@@ -148,9 +172,11 @@ export class WebSocketTransport implements SyncTransport {
     return () => this.handlers.delete(handler);
   }
 
-  /** Calls `handler` with whether the socket is open: now and on every connect and disconnect. */
-  watchConnection(handler: (open: boolean) => void): () => void {
-    return this.socket.watchConnection(handler);
+  /** Calls `handler` with the link's state: now and on every connect, disconnect and version mismatch. */
+  watchLink(handler: (state: LinkState) => void): () => void {
+    this.linkHandlers.add(handler);
+    handler(this.state);
+    return () => this.linkHandlers.delete(handler);
   }
 
   close(): void {
@@ -196,7 +222,9 @@ export class ViewSocketTransport implements DmTransport {
     const frame = parseViewFrame(data);
     const message = frame ? playerMessageSchema.parse(JSON.parse(frame.message)) : null;
     const payload = frame && message && accept(message, 'dm') ? message.payload : null;
-    if (frame && payload?.type === 'hello') {
+    if (frame && message && message.protocol !== SYNC_PROTOCOL_VERSION) {
+      this.send(frame.views, { type: 'version' });
+    } else if (frame && payload?.type === 'hello') {
       this.resend(frame.views[0]!, payload.mapRevision);
     } else if (frame && payload && isPlayerRequest(payload)) {
       for (const handler of this.requestHandlers) {

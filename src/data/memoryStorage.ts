@@ -1,10 +1,25 @@
 import type { AssetRef, StorageArea } from '@/core/model';
-import { childEntries, StorageError, type DirEntry, type Storage, type StorageRoots } from './storage';
+import {
+  childEntries,
+  StorageError,
+  type DirEntry,
+  type SecretStore,
+  type Storage,
+  type StorageRoots,
+} from './storage';
 
 /** Storage held in memory; used by unit tests and command-line tools that stage data before writing it out. */
 export class MemoryStorage implements Storage {
   readonly kind = 'browser' as const;
   readonly files: Record<StorageArea, Map<string, string | Uint8Array>> = { data: new Map(), content: new Map() };
+  secretsText: string | null = null;
+  readonly secrets: SecretStore = {
+    read: () => Promise.resolve({ place: 'memory://secrets', text: this.secretsText }),
+    write: (text) => {
+      this.secretsText = text;
+      return Promise.resolve();
+    },
+  };
 
   roots(): Promise<StorageRoots> {
     return Promise.resolve({ dataRoot: 'memory://data', contentRoot: 'memory://content' });

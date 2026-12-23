@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BitSet } from '@/core/binary';
-import { createCreature, createEncounter, createMap, noPlayerFeatures, PARTY_VIEW, type Combatant } from '@/core/model';
+import {
+  createCreature,
+  createEncounter,
+  createMap,
+  emptyPlayerSheet,
+  noPlayerFeatures,
+  PARTY_VIEW,
+  type Combatant,
+} from '@/core/model';
 import type { Item } from '@/core/items';
 import { sheetFromCreature } from '@/core/rules/characterSheet';
 import { FOG_VISIBLE, fogSize, viewFog, type FogSources } from '@/core/vision/fog';
@@ -16,7 +24,7 @@ import { rollInitiativeFor } from '@/ui/encounter/combatantCommands';
 import { appendChat, chatLine, DM_NAME } from './chat';
 import { useConnectedViewsStore } from './connectedViews';
 import { startDmPublisher } from './dmPublisher';
-import { resetPlayerData } from './playerData';
+import { resetPlayerData, usePlayerDataStore } from './playerData';
 import type { DmTransport, PlayerRequest, SyncPayload } from './protocol';
 import { useViewLinksStore } from './views';
 
@@ -203,9 +211,52 @@ describe('startDmPublisher', () => {
     const before = other.sent.length;
     asking.sent.length = 0;
     asking.hello(thorin.id);
-    expect(asking.sent.map((s) => s.payload.type)).toEqual(['map', 'view', 'encounter', 'fog', 'handout', 'camera']);
+    const types = ['terrain', 'map', 'view', 'encounter', 'fog', 'handout', 'chatLines', 'camera'];
+    expect(asking.sent.map((s) => s.payload.type)).toEqual(types);
     expect(asking.sent.every((s) => s.views.length === 1 && s.views[0] === thorin.id)).toBe(true);
     expect(other.sent).toHaveLength(before);
+  });
+
+  it('sends the terrain again only when the heights change, not for a region or an ambush', () => {
+    const transport = new FakeTransport([thorin.id]);
+    stop = startDmPublisher([transport]);
+    const sentTypes = () => transport.sent.splice(0).map((s) => s.payload.type);
+    const { revision } = transport.lastOf(thorin.id, 'map')!;
+    expect(transport.lastOf(thorin.id, 'map')!.map!.terrain).not.toHaveProperty('heights');
+    sentTypes();
+    // No light follows the goblin, so the map does not depend on it.
+    useEncounterStore.getState().update((d) => void (d.combatants[2]!.hiddenFromPlayers = true), 'Hide');
+    expect(sentTypes()).not.toContain('map');
+    useEncounterStore.getState().updateMap((d) => void (d.ambientLight = 'dim'), 'Darken');
+    expect(sentTypes().filter((type) => type === 'map' || type === 'terrain')).toEqual(['map']);
+    // A page holding the map before the change has its terrain already.
+    transport.hello(thorin.id, revision);
+    expect(sentTypes().slice(0, 2)).toEqual(['map', 'view']);
+    transport.hello(thorin.id, revision - 1);
+    expect(sentTypes().slice(0, 2)).toEqual(['terrain', 'map']);
+    useEncounterStore.getState().updateMap((d) => void (d.terrain.heights = 'AAAAAA=='), 'Raise');
+    expect(sentTypes().filter((type) => type === 'map' || type === 'terrain')).toEqual(['terrain', 'map']);
+  });
+
+  it("repeats a character's own waiting edits and empty chat in a resend, also after the DM answered", () => {
+    const edit = { id: 'e1', view: elara.id, edit: { field: 'hp' as const, value: 7 }, text: 'x', before: '10' };
+    usePlayerDataStore.setState({
+      campaignId: 'c1',
+      overlays: { [thorin.id]: emptyPlayerSheet(), [elara.id]: emptyPlayerSheet() },
+      pending: [edit, { ...edit, id: 'e2', view: thorin.id }],
+    });
+    useAppStore.setState({ repository: new Repository(new MemoryStorage()) });
+    useViewLinksStore.setState({ campaignId: 'c1' });
+    const transport = new FakeTransport([thorin.id]);
+    stop = startDmPublisher([transport]);
+    transport.hello(thorin.id);
+    const waiting = () => transport.lastOf(thorin.id, 'waitingEdits')?.edits;
+    expect(waiting()).toEqual([{ edit: { field: 'hp', value: 7 }, before: '10' }]);
+    usePlayerDataStore.setState({ pending: [] });
+    transport.sent.length = 0;
+    transport.hello(thorin.id);
+    expect(waiting()).toEqual([]);
+    expect(transport.lastOf(thorin.id, 'chatLines')).toEqual({ type: 'chatLines', lines: [], reset: true });
   });
 
   it('leaves out the map a hello says the player already has', () => {
@@ -214,10 +265,17 @@ describe('startDmPublisher', () => {
     const revision = transport.lastOf(thorin.id, 'map')!.revision;
     transport.sent.length = 0;
     transport.hello(thorin.id, revision);
-    expect(transport.sent.map((s) => s.payload.type)).toEqual(['view', 'encounter', 'fog', 'handout', 'camera']);
+    expect(transport.sent.map((s) => s.payload.type)).toEqual([
+      'view',
+      'encounter',
+      'fog',
+      'handout',
+      'chatLines',
+      'camera',
+    ]);
     transport.sent.length = 0;
     transport.hello(thorin.id, revision - 1);
-    expect(transport.sent[0]?.payload).toMatchObject({ type: 'map', revision });
+    expect(transport.lastOf(thorin.id, 'map')).toMatchObject({ revision });
   });
 
   it('sends a goblin to a character view once that character sees it', () => {

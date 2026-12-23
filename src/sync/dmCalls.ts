@@ -61,8 +61,8 @@ async function previewDataUrl(bytes: Uint8Array<ArrayBuffer>, mime: string): Pro
 }
 
 /**
- * Runs `call` in this app (the desktop); resolves with a notice for the DM, or the preview. Sheet edits answer
- * nothing: `acceptSheetEdit` tells the DM itself when it refuses one.
+ * Runs `call` in this app (the desktop); resolves with a notice for the DM, or the preview, and rejects with the
+ * reason when it was not carried out.
  */
 export async function runDmCall(call: DmCall): Promise<string | null> {
   let answer: string | null = null;

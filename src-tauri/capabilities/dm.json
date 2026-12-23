@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "dm",
-  "description": "DM window only: player window placement, native dialogs, app updates, writes, files outside the storage areas, version history, LAN server, relay deployment",
+  "description": "DM window only: player window placement, native dialogs, app updates, writes, files outside the storage areas, this computer's secrets, version history, LAN server, relay deployment",
   "windows": ["dm"],
   "permissions": [
     "core:window:allow-available-monitors",
@@ -29,6 +29,10 @@
     "allow-storage-is-file",
     "allow-storage-read-file-bytes",
     "allow-storage-write-file-bytes",
+    "allow-storage-pause-remote",
+    "allow-storage-remember-folder",
+    "allow-secrets-read",
+    "allow-secrets-write",
     "allow-history-list",
     "allow-history-prune",
     "allow-history-clean",

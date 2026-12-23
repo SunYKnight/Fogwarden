@@ -40,9 +40,10 @@ export class TauriEventTransport implements SyncTransport {
 
   constructor(private readonly role: Role) {}
 
-  send(payload: SyncPayload): void {
+  send(payload: SyncPayload): boolean {
     const message: SyncMessage = { protocol: SYNC_PROTOCOL_VERSION, from: this.role, payload };
     void emit(CHANNEL, message);
+    return true;
   }
 
   subscribe(handler: (payload: SyncPayload) => void): () => void {
@@ -68,9 +69,10 @@ export class BroadcastChannelTransport implements SyncTransport {
 
   constructor(private readonly role: Role) {}
 
-  send(payload: SyncPayload): void {
+  send(payload: SyncPayload): boolean {
     const message: SyncMessage = { protocol: SYNC_PROTOCOL_VERSION, from: this.role, payload };
     this.channel.postMessage(message);
+    return true;
   }
 
   subscribe(handler: (payload: SyncPayload) => void): () => void {

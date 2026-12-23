@@ -10,6 +10,7 @@ import { campaignSchema, defaultPackSettings, defaultSettings, encounterSchema }
 import { HeightField } from '../src/core/terrain/heightfield';
 import { CampaignFiles, CAST, JOURNAL, QUESTS } from '../src/data/campaignFiles';
 import { DND5E_API_PACK } from '../src/data/dnd5eApiImport';
+import { historyFolderTime } from '../src/data/history';
 import { writableSource } from '../src/data/packs';
 import { campaignPath, libraryDocPath, Repository } from '../src/data/repository';
 import { StorageError } from '../src/data/storage';
@@ -207,6 +208,16 @@ describe('NodeStorage', () => {
     expect(await storage.list('data', 'missing')).toEqual([]);
   });
 
+  it('keeps secrets beside the data folder, not in it', async () => {
+    const root = mkdtempSync(join(scratch, 'secrets-'));
+    const repository = new Repository(new NodeStorage(root, CONTENT_ROOT));
+    const settings = await repository.loadSettings();
+    await repository.saveSettings({ ...settings, remote: { ...settings.remote, dmKey: 'k'.repeat(64) } });
+    expect(readFileSync(join(root, 'settings.json'), 'utf8')).not.toContain('kkk');
+    const again = await new Repository(new NodeStorage(root, CONTENT_ROOT)).loadSettings();
+    expect(again.remote.dmKey).toBe('k'.repeat(64));
+  });
+
   it('refuses paths that leave the storage root', async () => {
     await expect(storage.readText('data', '../outside.json')).rejects.toThrow(StorageError);
     await expect(storage.writeText('a/../../x', '')).rejects.toThrow(StorageError);
@@ -220,13 +231,15 @@ describe('NodeStorage', () => {
     await fresh.writeText('h/doc.json', 'v1');
     await fresh.writeText('h/doc.json', 'v2');
     await fresh.writeText('h/doc.json', 'v3');
-    await fresh.writeText('h/other.json', 'v1');
-    await fresh.remove('h/other.json');
-    const [day] = readdirSync(join(root, 'history')).filter((name) => name !== '.objects');
-    const kept = join(root, 'history', day ?? 'missing', 'h');
-    expect(readFileSync(join(kept, 'doc.json'), 'utf8')).toBe('v1');
-    expect(readFileSync(join(kept, 'other.json'), 'utf8')).toBe('v1');
-    expect(readdirSync(join(root, 'history', '.objects'))).toHaveLength(1);
+    await fresh.remove('h/doc.json');
+    const [day, removal] = readdirSync(join(root, 'history'))
+      .filter((name) => name !== '.objects')
+      .sort();
+    const kept = (folder = 'missing') => readFileSync(join(root, 'history', folder, 'h', 'doc.json'), 'utf8');
+    expect(kept(day)).toBe('v1');
+    expect(kept(removal)).toBe('v3');
+    expect(historyFolderTime(removal!)).toMatchObject({ day, action: { cause: 'removal' } });
+    expect(readdirSync(join(root, 'history', '.objects'))).toHaveLength(2);
     expect((await fresh.list('data', '')).map((e) => e.name)).not.toContain('history');
     await expect(fresh.writeText('History/x.json', '{}')).rejects.toThrow(StorageError);
     await expect(fresh.remove('./history')).rejects.toThrow(StorageError);

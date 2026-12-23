@@ -1,5 +1,6 @@
-import type { Encounter, PlayerPrivacy } from '@/core/model';
+import type { PlayerPrivacy } from '@/core/model';
 import { useAppStore } from '@/state/appStore';
+import { useEncounterStore } from '@/state/encounterStore';
 import { useDmCameraStore } from '@/sync/cameraStore';
 import { usePlayerViewStore } from '@/sync/playerViewStore';
 import { CheckboxField, SelectField } from '../components/fields';
@@ -21,7 +22,9 @@ function setPrivacy(patch: Partial<PlayerPrivacy>) {
 }
 
 /** Table tab: what the players see and hear, beside the map itself. */
-export function TableTab({ encounter }: { encounter: Encounter }) {
+export function TableTab() {
+  const movesAllowed = useEncounterStore((s) => s.encounter?.playersMoveTokens ?? false);
+  const campaignId = useEncounterStore((s) => s.encounter?.campaignId);
   const push = useDmCameraStore((s) => s.push);
   const setPush = useDmCameraStore((s) => s.setPush);
   const showTurnOrder = usePlayerViewStore((s) => s.showTurnOrder);
@@ -29,7 +32,7 @@ export function TableTab({ encounter }: { encounter: Encounter }) {
   return (
     <div className="col table-tab">
       <Section title="Players" collapsible>
-        <PlayerMovesToggle allowed={encounter.playersMoveTokens} />
+        <PlayerMovesToggle allowed={movesAllowed} />
         <CheckboxField label="Push my camera to players" value={push} onChange={setPush} />
         <CheckboxField
           label="Show turn order to players"
@@ -45,6 +48,11 @@ export function TableTab({ encounter }: { encounter: Encounter }) {
               format={(names) => ENEMY_NAMES[names]}
               onChange={(enemyNames) => setPrivacy({ enemyNames })}
             />
+            {privacy.enemyNames !== 'real' && (
+              <p className="muted small">
+                A token picture can still give a creature away, on screen and by its file name in the browser.
+              </p>
+            )}
             <CheckboxField
               label="Show enemy health to players"
               value={privacy.enemyHealth}
@@ -57,7 +65,7 @@ export function TableTab({ encounter }: { encounter: Encounter }) {
         <SoundPanel />
       </Section>
       <Section title="Show to players" collapsible>
-        <ShowPanel campaignId={encounter.campaignId} />
+        {campaignId !== undefined && <ShowPanel campaignId={campaignId} />}
       </Section>
       <Section title="Scene" collapsible>
         <ScenePanel />

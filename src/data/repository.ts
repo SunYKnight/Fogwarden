@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { base64ToBytes, float32ToBase64 } from '@/core/binary';
+import { base64ToBytes, bytesToBase64, float32ToBase64 } from '@/core/binary';
 import { errorMessage } from '@/core/errors';
 import { formatCreatureFile, parseCreatureFile } from '@/core/import/creatureFile';
 import { freeDocumentId } from '@/core/import/ids';
@@ -22,6 +22,7 @@ import {
   PLAYER_PENDING_SCHEMA_VERSION,
   playerPendingSchema,
   playerSheetSchema,
+  settingsFileSchema,
   settingsSchema,
   type AssetRef,
   type BattleMap,
@@ -32,13 +33,17 @@ import {
   type Encounter,
   type EncounterFile,
   type Fog,
+  type Grid,
   type LibraryKind,
   type MarkerTemplate,
   type PackSettings,
   type PendingSheetEdit,
   type PlayerPending,
   type PlayerSheetOverlay,
+  type Prop,
+  type Secrets,
   type Settings,
+  type SettingsFile,
   type StorageArea,
 } from '@/core/model';
 import { formatItemFile, parseItemFile, type Item } from '@/core/items';
@@ -50,6 +55,7 @@ import { decodeHeightmap, encodeHeightmap } from '@/core/terrain/heightmap';
 import { fogSize, readFogBits, type FogSize } from '@/core/vision/fog';
 import { decodeFogMask, encodeFogMask } from '@/core/vision/fogMask';
 import { migrate } from './migrations';
+import { serialQueue } from '@/ui/library/serialQueue';
 import {
   formatPackManifest,
   isPackEnabled,
@@ -67,7 +73,17 @@ import {
   type LibrarySource,
   type PackManifest,
 } from './packs';
-import { safeFileName, type DirEntry, type Storage } from './storage';
+import { safeFileName, sameBytes, type DirEntry, type SecretStore, type Storage } from './storage';
+import {
+  hasSecrets,
+  heldSecrets,
+  noSecrets,
+  parseSecrets,
+  secretsOf,
+  takeOver,
+  withSecrets,
+  type HeldSecrets,
+} from './settingsSecrets';
 
 export const LIBRARY_KINDS: LibraryKind[] = libraryKindSchema.options;
 
@@ -306,6 +322,13 @@ const MY_CONTENT_MANIFEST: PackManifest = {
   url: '',
 };
 
+function unreadableSecrets(error: unknown): string {
+  return (
+    `The player link key and the DM key cannot be read (${errorMessage(error)}). Repair that file, or delete it to ` +
+    'start with new player links and enter the DM key again.'
+  );
+}
+
 export class Repository {
   /**
    * Documents the one-time layout migration (`migrateDataRoot`) could not convert; their old files stay
@@ -316,6 +339,12 @@ export class Repository {
   packSettings: PackSettings = defaultPackSettings();
   // Why settings.json could not be read; null while it can be saved.
   private unreadableSettings: string | null = null;
+  // The secrets as stored; null until read, and while they cannot be.
+  private storedSecrets: Secrets | null = null;
+  /** What the DM has to know after `loadSettings` moved secrets out of an old settings file; shown once. */
+  secretsNotice: string | null = null;
+  // Imports run one after another, so two never find the same name free.
+  private readonly inAssetQueue = serialQueue();
 
   constructor(readonly storage: Storage) {}
 
@@ -328,10 +357,6 @@ export class Repository {
       throw new DataError(errorMessage(error), area, path);
     }
     return parsed;
-  }
-
-  private readJson<T>(schemaName: 'settings', schema: z.ZodType<T>, area: StorageArea, path: string) {
-    return this.parseFile(area, path, (text) => schema.parse(migrate(schemaName, JSON.parse(text))));
   }
 
   /** Pretty-printed with the schema's key order, so an unchanged document saves byte for byte the same. */
@@ -545,6 +570,12 @@ export class Repository {
     return current[kind]!;
   }
 
+  /** Whether My content holds a picture or token named after creature `id`. */
+  async hasOwnPictures(id: string): Promise<boolean> {
+    const folder = await this.storage.list('data', libraryDir('creature', MY_CONTENT_SOURCE));
+    return picturesIn(MY_CONTENT_SOURCE, folder).has(id);
+  }
+
   private async creaturePictures(id: string): Promise<Pictures> {
     const sources = (await this.kindSources('creature')).shown;
     const folders = await this.kindFolders('creature', sources);
@@ -633,7 +664,10 @@ export class Repository {
       const file = mapFileSchema.parse(migrate('map', JSON.parse(text)));
       const { heightmap, ...terrain } = file.terrain;
       const { cols, rows } = HeightField.dimensions(file.grid, terrain.samplesPerSquare);
-      const png = await this.storage.readBytes(source.area, `${dir}/${heightmap.file}`);
+      const png =
+        heightmap.pending === undefined
+          ? await this.storage.readBytes(source.area, `${dir}/${heightmap.file}`)
+          : base64ToBytes(heightmap.pending);
       const heights = await decodeHeightmap(png, heightmap, cols, rows);
       return mapSchema.parse({ ...file, terrain: { ...terrain, heights: float32ToBase64(heights) } });
     });
@@ -652,26 +686,71 @@ export class Repository {
     return { json: `${JSON.stringify(file, null, 2)}\n`, terrain: png };
   }
 
-  /** Writes the map folder's `terrain.png` and `map.json` into `pack` as given (no time stamp). */
+  /**
+   * Writes the map folder's `terrain.png` and `map.json` into `pack` as given (no time stamp). Replacing a map's
+   * heights takes three writes: `map.json` with the new picture inside, `terrain.png`, `map.json` without it. The
+   * first one alone is the whole new map, so whatever a crash cuts off, the folder reads as the old map or the new.
+   */
   async storeMap(map: BattleMap, pack = MY_CONTENT): Promise<BattleMap> {
     const { json, terrain } = await this.mapFiles(map);
     const dir = mapDir(writableSource(pack), map.id);
-    await this.storage.writeBytes(`${dir}/${TERRAIN_FILE}`, terrain);
-    await this.storage.writeText(`${dir}/map.json`, json);
+    const jsonPath = `${dir}/map.json`;
+    const terrainPath = `${dir}/${TERRAIN_FILE}`;
+    const stored = (await this.storage.exists('data', terrainPath))
+      ? await this.storage.readBytes('data', terrainPath)
+      : null;
+    if (stored === null || !sameBytes(stored, terrain)) {
+      if (await this.storage.exists('data', jsonPath)) {
+        const file = mapFileSchema.parse(JSON.parse(json));
+        const heightmap = { ...file.terrain.heightmap, pending: bytesToBase64(terrain) };
+        await this.writeJson(jsonPath, { ...file, terrain: { ...file.terrain, heightmap } });
+      }
+      await this.storage.writeBytes(terrainPath, terrain);
+    }
+    await this.storage.writeText(jsonPath, json);
     return mapSchema.parse(map);
   }
 
   /**
-   * Grid of the map an encounter uses, by precedence like in play. Disabled packs and packs hiding maps count
-   * after those, as their maps still decide the fog grid: disabling a pack never drops an encounter's fog.
+   * `map` with the size of every prop whose switches need one (`Prop.bounds`): props placed before sizes were
+   * stored, or switched on later. Saving the map keeps them.
    */
-  private async mapGrid(ref: DocRef) {
+  private async withPropBounds(map: BattleMap): Promise<BattleMap> {
+    const needsBounds = (p: Prop) => !p.bounds && (p.occludesSight || p.blocksMovement || p.walkable || p.projectMap);
+    const key = ({ area, path }: AssetRef) => `${area}/${path}`;
+    const assets = new Map(map.props.filter(needsBounds).map((p) => [key(p.asset), p.asset]));
+    let measured = map;
+    if (assets.size > 0) {
+      // Pulls in three.js, which most loads can do without.
+      const { modelBounds } = await import('./modelBounds');
+      const sizes = await Promise.all(
+        // A missing or broken model fills no space; the 3D view reports it.
+        [...assets].map(async ([k, asset]) => [k, await modelBounds(this.storage, asset).catch(() => null)] as const),
+      );
+      const bounds = new Map(sizes);
+      measured = {
+        ...map,
+        props: map.props.map((p) => {
+          const size = needsBounds(p) ? bounds.get(key(p.asset)) : null;
+          return size ? { ...p, bounds: size } : p;
+        }),
+      };
+    }
+    return measured;
+  }
+
+  /**
+   * Grid of the map an encounter uses, by precedence like in play. Disabled packs and packs hiding maps count
+   * after those, as their maps still decide the fog grid: disabling a pack never drops an encounter's fog. Null
+   * for a missing or unreadable map; whoever opens or lists that map reports why.
+   */
+  private async mapGrid(ref: DocRef): Promise<Grid | null> {
     const { shown, held } = await this.kindSources('map');
     const sources = [...shown, ...held.map((h) => h.source)];
     const folders = await this.kindFolders('map', sources);
     const source = sources[folders.findIndex((entries) => docIds('map', entries).includes(ref.id))];
     const grid = (text: string) => z.object({ grid: gridSchema }).parse(JSON.parse(text)).grid;
-    return source ? this.parseFile(source.area, libraryDocPath('map', source, ref.id), grid) : null;
+    return source ? this.parseFile(source.area, libraryDocPath('map', source, ref.id), grid).catch(() => null) : null;
   }
 
   // --- library ---
@@ -758,7 +837,8 @@ export class Repository {
       throw await this.missing(kind, ref.id);
     }
     const codec = this.codecs[kind] as KindCodec<LibraryKind>;
-    return codec.reader(sources, folders)(sources[index]!, ref.id);
+    const doc = await codec.reader(sources, folders)(sources[index]!, ref.id);
+    return kind === 'map' ? this.withPropBounds(doc as BattleMap) : doc;
   }
 
   /**
@@ -850,11 +930,81 @@ export class Repository {
     }
   }
 
-  async importMapAsset(mapId: string, fileName: string, bytes: Uint8Array, pack = MY_CONTENT): Promise<AssetRef> {
-    const safeName = safeFileName(fileName);
-    const ref = mapAssetRef(mapId, safeName, pack);
-    await this.storage.writeBytes(ref.path, bytes);
-    return ref;
+  /**
+   * Name for a new entry `<stem><extension>` of `dir`: `<stem>-2<extension>`, `-3` … while another entry has the
+   * name in any case (Windows), or, with `present`, the entry `same` recognises as the one to be written.
+   */
+  private async freeEntry(
+    dir: string,
+    stem: string,
+    extension: string,
+    same: (entry: DirEntry) => Promise<boolean>,
+  ): Promise<{ name: string; present: boolean }> {
+    const taken = new Map((await this.storage.list('data', dir)).map((e) => [e.name.toLowerCase(), e]));
+    let name = stem + extension;
+    let held = taken.get(name.toLowerCase());
+    for (let n = 2; held !== undefined && !(await same(held)); n++) {
+      name = `${stem}-${n}${extension}`;
+      held = taken.get(name.toLowerCase());
+    }
+    return { name: held?.name ?? name, present: held !== undefined };
+  }
+
+  /**
+   * Stores a picture, sound or video in the map's assets folder, never over another file: a taken name gets a
+   * number, and a file with the same name and content is used again.
+   */
+  importMapAsset(mapId: string, fileName: string, bytes: Uint8Array, pack = MY_CONTENT): Promise<AssetRef> {
+    return this.inAssetQueue(async () => {
+      const [, stem, extension] = /^(.*?)(\.[^.]*)?$/.exec(safeFileName(fileName))!;
+      const dir = mapAssetRef(mapId, '', pack).path.replace(/\/$/, '');
+      const { name, present } = await this.freeEntry(
+        dir,
+        stem!,
+        extension ?? '',
+        async (e) => !e.isDir && sameBytes(await this.storage.readBytes('data', `${dir}/${e.name}`), bytes),
+      );
+      const ref = mapAssetRef(mapId, name, pack);
+      if (!present) {
+        await this.storage.writeBytes(ref.path, bytes);
+      }
+      return ref;
+    });
+  }
+
+  /**
+   * Stores a 3D model in a folder of its own in the map's assets (`models/<model name>/`), so the files a `.gltf`
+   * names keep their relative paths and never meet another model's. `files` holds the model at `model` and its
+   * side files, by path in that folder. The same model imported again is used again.
+   */
+  importMapModel(
+    mapId: string,
+    model: string,
+    files: ReadonlyMap<string, Uint8Array>,
+    pack = MY_CONTENT,
+  ): Promise<AssetRef> {
+    return this.inAssetQueue(async () => {
+      const dir = mapAssetRef(mapId, 'models', pack).path;
+      // Windows drops trailing dots and spaces of folder names.
+      const stem = safeFileName(model.replace(MODEL_FILE, '')).replace(/[. ]+$/, '') || 'model';
+      const holdsModel = async (folder: DirEntry) => {
+        const matches = await Promise.all(
+          [...files].map(async ([path, bytes]) => {
+            const stored = `${dir}/${folder.name}/${path}`;
+            return (
+              (await this.storage.exists('data', stored)) &&
+              sameBytes(await this.storage.readBytes('data', stored), bytes)
+            );
+          }),
+        );
+        return folder.isDir && matches.every(Boolean);
+      };
+      const { name, present } = await this.freeEntry(dir, stem, '', holdsModel);
+      if (!present) {
+        await Promise.all([...files].map(([path, bytes]) => this.storage.writeBytes(`${dir}/${name}/${path}`, bytes)));
+      }
+      return mapAssetRef(mapId, `models/${name}/${model}`, pack);
+    });
   }
 
   /** Id for a new library document named `name`; ids in every installed pack count as taken. */
@@ -891,6 +1041,9 @@ export class Repository {
       image: source.image && { ...source.image, asset: remap(source.image.asset) },
       props: source.props.map((p) => ({ ...p, asset: remap(p.asset) })),
       textures: source.textures?.map((t) => ({ ...t, asset: remap(t.asset) })),
+      regions: source.regions.map((r) =>
+        r.sound?.asset ? { ...r, sound: { ...r.sound, asset: remap(r.sound.asset) } } : r,
+      ),
     });
   }
 
@@ -981,7 +1134,7 @@ export class Repository {
 
   // --- encounters ---
 
-  /** Fog grid of the encounter's map; null without a map, whose fog cannot be stored. */
+  /** Fog grid of the encounter's map; null without a map or while it cannot be loaded. */
   async encounterFogSize(encounter: Pick<EncounterFile, 'map' | 'fog'>): Promise<FogSize | null> {
     const grid = encounter.map && (await this.mapGrid(encounter.map));
     return grid ? fogSize(grid, encounter.fog.cellsPerSquare) : null;
@@ -1027,17 +1180,29 @@ export class Repository {
       );
       const revealedByDm = await this.readFogMask(paths.revealed, size);
       const hiddenByDm = await this.readFogMask(paths.hidden, size);
-      const fog = { ...file.fog, exploredBy, revealedByDm, hiddenByDm };
-      return encounterSchema.parse({ ...file, fog: storableFog(fog, size) });
+      const fog = storableFog({ ...file.fog, exploredBy, revealedByDm, hiddenByDm }, size);
+      const unread = file.map !== null && size === null;
+      return encounterSchema.parse({ ...file, fog: unread ? { ...fog, unread } : fog });
     });
   }
 
-  /** Writes `encounter.json` and its fog masks as given (no time stamp); stale masks are removed. */
+  /**
+   * Writes `encounter.json` and its fog masks as given (no time stamp); stale masks are removed. While the map
+   * cannot be loaded, or could not when the encounter was, the mask files stay as they are for its return.
+   */
   async storeEncounter(encounter: Encounter): Promise<Encounter> {
     const parsed = encounterSchema.parse(encounter);
-    const dir = encounterDir(parsed.campaignId, parsed.id);
     const size = await this.encounterFogSize(parsed);
-    const fog = storableFog(parsed.fog, size);
+    const keepsMasks = parsed.map !== null && (size === null || parsed.fog.unread === true);
+    const fog = keepsMasks ? parsed.fog : await this.storeFogMasks(parsed, size);
+    await this.writeJson(encounterPath(parsed.campaignId, parsed.id), encounterFileSchema.parse(parsed));
+    return { ...parsed, fog };
+  }
+
+  /** Makes the encounter's mask files match its fog; returns the fog they hold. */
+  private async storeFogMasks(encounter: Encounter, size: FogSize | null): Promise<Fog> {
+    const dir = encounterDir(encounter.campaignId, encounter.id);
+    const fog = storableFog(encounter.fog, size);
     const paths = fogMaskPaths(dir, fog);
     const masks: [string, string][] = [
       ...Object.entries(fog.exploredBy).map(([id, bits]): [string, string] => [paths.explored[id]!, bits]),
@@ -1057,8 +1222,7 @@ export class Repository {
       ...(await this.storage.list('data', `${dir}/fog`)).filter((e) => !e.isDir).map((e) => `${dir}/fog/${e.name}`),
     ];
     await Promise.all(present.filter((path) => !kept.has(path)).map((path) => this.storage.remove(path)));
-    await this.writeJson(encounterPath(parsed.campaignId, parsed.id), encounterFileSchema.parse(parsed));
-    return { ...parsed, fog };
+    return fog;
   }
 
   saveEncounter(encounter: Encounter): Promise<Encounter> {
@@ -1076,23 +1240,88 @@ export class Repository {
 
   // --- settings ---
 
-  /** Also makes the loaded pack order and enabled state the ones listings use. */
-  async loadSettings(): Promise<Settings> {
+  private async readSettingsFile(): Promise<{ file: SettingsFile; held: HeldSecrets }> {
     const exists = await this.storage.exists('data', SETTINGS_PATH);
     try {
-      const settings = exists
-        ? await this.readJson('settings', settingsSchema, 'data', SETTINGS_PATH)
-        : defaultSettings();
-      this.packSettings = settings.packs;
+      const read = exists
+        ? await this.parseFile('data', SETTINGS_PATH, (text) => {
+            const raw: unknown = JSON.parse(text);
+            return { file: settingsFileSchema.parse(migrate('settings', raw)), held: heldSecrets(raw) };
+          })
+        : { file: settingsFileSchema.parse(defaultSettings()), held: { secrets: noSecrets(), exposed: false } };
+      this.packSettings = read.file.packs;
       this.unreadableSettings = null;
-      return settings;
+      return read;
     } catch (error) {
       this.unreadableSettings = errorMessage(error);
       throw error;
     }
   }
 
+  /** The settings without the secrets, for windows that must not hold them; writes nothing. */
+  async readSettings(): Promise<Settings> {
+    return withSecrets((await this.readSettingsFile()).file, noSecrets());
+  }
+
+  /** This computer's secrets; throws while they cannot be read, and `saveSettings` then refuses to replace them. */
+  private async readSecrets(store: SecretStore): Promise<Secrets> {
+    this.storedSecrets = null;
+    const { place, text } = await store.read();
+    try {
+      this.storedSecrets = parseSecrets(text);
+      return this.storedSecrets;
+    } catch (error) {
+      throw new Error(`${place}: ${errorMessage(error)}`, { cause: error });
+    }
+  }
+
   /**
+   * Also makes the loaded pack order and enabled state the ones listings use, and moves the secrets an older
+   * settings file holds out of the data folder. Unreadable secrets do not keep the settings from loading: they
+   * count as missing, or as those the file still holds.
+   */
+  async loadSettings(): Promise<Settings> {
+    const { file, held } = await this.readSettingsFile();
+    const store = this.storage.secrets;
+    let secrets = noSecrets();
+    if (store) {
+      try {
+        secrets = await this.readSecrets(store);
+      } catch (error) {
+        secrets = held.secrets;
+        this.secretsNotice = unreadableSecrets(error);
+      }
+      if (this.storedSecrets && hasSecrets(held.secrets)) {
+        const taken = takeOver(this.storedSecrets, held);
+        secrets = taken.secrets;
+        try {
+          await this.saveSettings(withSecrets(file, secrets));
+          this.secretsNotice = taken.notice;
+        } catch (error) {
+          this.secretsNotice = `The secrets in settings.json were not moved out of the data folder: ${errorMessage(error)}`;
+        }
+      }
+    }
+    return withSecrets(file, secrets);
+  }
+
+  /** Stores changed secrets; refuses while the stored ones cannot be read, so nothing replaces them unseen. */
+  private async saveSecrets(settings: Settings, store: SecretStore): Promise<void> {
+    const next = secretsOf(settings);
+    let stored = this.storedSecrets;
+    try {
+      stored ??= await this.readSecrets(store);
+    } catch (error) {
+      throw new Error(`Settings are not saved. ${unreadableSecrets(error)}`, { cause: error });
+    }
+    if (JSON.stringify(next) !== JSON.stringify(stored)) {
+      await store.write(`${JSON.stringify(next, null, 2)}\n`);
+      this.storedSecrets = next;
+    }
+  }
+
+  /**
+   * Stores the secrets apart from settings.json, and first: failing, they must not be lost from an older file.
    * Refuses while the existing settings.json could not be read (damaged, or written by a newer Fogwarden), so
    * defaults never replace the DM's file; a successful load lifts the block.
    */
@@ -1106,8 +1335,11 @@ export class Repository {
       );
     }
     const parsed = settingsSchema.parse(settings);
+    if (this.storage.secrets) {
+      await this.saveSecrets(parsed, this.storage.secrets);
+    }
     this.packSettings = parsed.packs;
-    await this.writeJson(SETTINGS_PATH, parsed);
+    await this.writeJson(SETTINGS_PATH, settingsFileSchema.parse(parsed));
     return parsed;
   }
 }

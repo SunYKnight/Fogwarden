@@ -1,4 +1,4 @@
-import type { Encounter } from '@/core/model';
+import { useEncounterStore } from '@/state/encounterStore';
 import { usePlayerUploadStore } from '@/state/playerUploadStore';
 import { useViewLinksStore } from '@/sync/views';
 import { Tabs, type TabSpec } from '../kit';
@@ -12,7 +12,8 @@ import { MarkerPanel } from './MarkerPanel';
 import { TableTab } from './TableTab';
 
 /** Right column of Play: the encounter as a whole, one tab at a time; creatures live in the dock. */
-export function Inspector({ encounter, hasMap }: { encounter: Encounter; hasMap: boolean }) {
+export function Inspector({ hasMap }: { hasMap: boolean }) {
+  const areas = useEncounterStore((s) => s.encounter?.markers.length ?? 0);
   const chosen = useEncounterUi((s) => s.inspectorTab);
   const requests = useRequestCount();
   // Only campaigns where the DM reviews something need the tab.
@@ -30,7 +31,7 @@ export function Inspector({ encounter, hasMap }: { encounter: Encounter; hasMap:
     { id: 'dice', label: 'Dice', icon: 'dice' },
     { id: 'log', label: 'Log', icon: 'list' },
     { id: 'chat', label: 'Chat', icon: 'chat' },
-    { id: 'areas', label: 'Areas', icon: 'area', badge: String(encounter.markers.length) },
+    { id: 'areas', label: 'Areas', icon: 'area', badge: String(areas) },
     { id: 'requests', label: 'Requests', icon: 'inbox', badge: requests > 0 ? String(requests) : undefined },
   ];
 
@@ -43,12 +44,12 @@ export function Inspector({ encounter, hasMap }: { encounter: Encounter; hasMap:
         label="Inspector"
       />
       <div className="inspector-body" role="tabpanel">
-        {tab === 'encounter' && <EncounterOverview encounter={encounter} />}
-        {tab === 'table' && <TableTab encounter={encounter} />}
+        {tab === 'encounter' && <EncounterOverview />}
+        {tab === 'table' && <TableTab />}
         {tab === 'dice' && <DiceRoller />}
-        {tab === 'log' && <LogPanel encounter={encounter} />}
-        {tab === 'chat' && <ChatPanel encounter={encounter} />}
-        {tab === 'areas' && <MarkerPanel encounter={encounter} />}
+        {tab === 'log' && <LogPanel />}
+        {tab === 'chat' && <ChatPanel />}
+        {tab === 'areas' && <MarkerPanel />}
         {tab === 'requests' && <RequestsPanel />}
       </div>
     </aside>

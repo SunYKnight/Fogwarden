@@ -25,9 +25,9 @@ function settle(answered: { combatantId: string; dc: number }): void {
 /** Constitution save a concentrating combatant owes after taking damage: rolled, or answered by the DM. */
 export function ConcentrationDialog() {
   const checks = useEncounterUi((s) => s.concentrationChecks);
-  const encounter = useEncounterStore((s) => s.encounter);
-  const check = checks.find((c) => encounter?.combatants.some((x) => x.id === c.combatantId && x.concentrating));
-  const combatant = encounter?.combatants.find((c) => c.id === check?.combatantId);
+  const combatants = useEncounterStore((s) => s.encounter?.combatants) ?? [];
+  const check = checks.find((c) => combatants.some((x) => x.id === c.combatantId && x.concentrating));
+  const combatant = combatants.find((c) => c.id === check?.combatantId);
   const creature = useCreature(combatant?.creature ?? null);
   const bonus = saveBonus(creature, 'con');
   const notify = useAppStore((s) => s.notify);

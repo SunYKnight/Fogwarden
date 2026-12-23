@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import type { Encounter } from '@/core/model';
 import { useAppStore } from '@/state/appStore';
 import { combatXp, describeXp } from '@/state/combatRules';
+import { useEncounterStore } from '@/state/encounterStore';
 import { useLibraryStore } from '@/state/libraryStore';
 import { rollTable, useRandomTables } from '@/state/randomTables';
 import { Button, Dialog, Section } from '../kit';
@@ -113,11 +113,12 @@ function LootPicker({ onAdd }: { onAdd: (line: string) => void }) {
 }
 
 /** End combat: XP of the defeated enemies split among the player characters, and the loot, into the log. */
-export function EndCombatDialog({ encounter }: { encounter: Encounter }) {
+export function EndCombatDialog() {
+  const combatants = useEncounterStore((s) => s.encounter?.combatants) ?? [];
   const notify = useAppStore((s) => s.notify);
   const entries = useLibraryStore((s) => s.listings.creature.entries);
   const [loot, setLoot] = useState<string[]>([]);
-  const award = combatXp(encounter, (c) => entries.find((e) => e.ref.id === c.creature?.id)?.doc.xp ?? 0);
+  const award = combatXp(combatants, (c) => entries.find((e) => e.ref.id === c.creature?.id)?.doc.xp ?? 0);
   const xpLine = award.total > 0 ? describeXp(award) : null;
 
   const finish = () => {

@@ -8,7 +8,8 @@ import { createLocalTransport } from '@/sync/transports';
 import { WebSocketTransport } from '@/sync/wsTransport';
 import { IdentifyScreen } from '@/ui/player/IdentifyScreen';
 import { PlayerApp } from '@/ui/player/PlayerApp';
-import '@/ui/app.css';
+import '@/ui/styles/base.css';
+import '@/ui/styles/player.css';
 
 // `?token=` (LAN) or `?t=` (relay link) means a browser player. The LAN
 // server or the relay serves this page itself; in development Vite serves
@@ -37,7 +38,7 @@ const uploadTo = connection && token !== null ? { serverUrl: connection.serverUr
 // DM's graphics settings; browser players render with the defaults.
 if (lan === null && identify === null) {
   const { repository, reportError } = useAppStore.getState();
-  repository.loadSettings().then((settings) => useAppStore.setState({ settings }), reportError);
+  repository.readSettings().then((settings) => useAppStore.setState({ settings }), reportError);
 }
 // `?identify=` windows only label a monitor for the DM's monitor test.
 createRoot(root).render(

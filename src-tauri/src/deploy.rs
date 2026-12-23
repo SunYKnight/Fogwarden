@@ -78,6 +78,8 @@ pub struct ServerSetup {
     /// Empty skips certbot and leaves the relay on plain HTTP.
     email: String,
     app_port: u16,
+    /// Replaces the DM key of an installed relay, e.g. after a leak.
+    new_dm_key: bool,
 }
 
 /// Credentials stay in memory only and never reach events or errors.
@@ -188,7 +190,8 @@ fn setup_files(setup: &ServerSetup, relay: Vec<u8>) -> Result<Vec<SetupFile>, De
     let install = INSTALL_TEMPLATE
         .replace("@DOMAIN@", &setup.domain)
         .replace("@EMAIL@", &setup.email)
-        .replace("@PORT@", &port);
+        .replace("@PORT@", &port)
+        .replace("@NEW_DM_KEY@", if setup.new_dm_key { "true" } else { "false" });
     let nginx = NGINX_TEMPLATE
         .replace("@DOMAIN@", &setup.domain)
         .replace("@PORT@", &port);
@@ -839,6 +842,7 @@ SUDO_USED=1 exec "$@"
             domain: domain.to_owned(),
             email: email.to_owned(),
             app_port,
+            new_dm_key: false,
         }
     }
 
@@ -998,8 +1002,15 @@ exit {exit_code}
         assert!(install.contains("DOMAIN='relay.example.com'"));
         assert!(install.contains("EMAIL='dm@example.com'"));
         assert!(install.contains("PORT='8123'"));
+        assert!(install.contains("NEW_DM_KEY='false'"));
         assert!(nginx.contains("server_name relay.example.com;"));
         assert_eq!(nginx.matches("proxy_pass http://127.0.0.1:8123;").count(), 2);
+        let renewed = ServerSetup {
+            new_dm_key: true,
+            ..setup("relay.example.com", "", 8123)
+        };
+        let renewing = String::from_utf8(setup_files(&renewed, Vec::new()).unwrap()[1].bytes.clone()).unwrap();
+        assert!(renewing.contains("NEW_DM_KEY='true'"));
         let script = dir.join(INSTALL_FILE);
         std::fs::write(&script, &install).unwrap();
         let check = std::process::Command::new(bash())

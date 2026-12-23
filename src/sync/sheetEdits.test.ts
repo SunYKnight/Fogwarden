@@ -195,13 +195,46 @@ describe('handleSheetEdit', () => {
     expect(useAppStore.getState().notify).not.toHaveBeenCalled();
   });
 
+  it('keeps an edit it cannot apply now and applies it once it can', () => {
+    useViewLinksStore.setState({ features: { ...features, sheetEdits: 'approve' } });
+    handleSheetEdit(thorin.id, request({ field: 'hp', value: 7 }), reply);
+    handleSheetEdit(thorin.id, request({ field: 'hitDiceUsed', value: 1 }), reply);
+    const [hpEdit, diceEdit] = usePlayerDataStore.getState().pending;
+    const current = useEncounterStore.getState().encounter!;
+    useEncounterStore.getState().close();
+    expect(() => acceptSheetEdit(hpEdit!.id)).toThrow('no encounter is open');
+    useEncounterStore.getState().open({ ...current, combatants: [elara] }, null);
+    expect(() => acceptSheetEdit(hpEdit!.id)).toThrow('not in this encounter');
+    useEncounterStore.getState().open(current, null);
+    usePlayerDataStore.setState({ overlays: {} });
+    expect(() => acceptSheetEdit(diceEdit!.id)).toThrow('still loading');
+    expect(usePlayerDataStore.getState().pending).toEqual([hpEdit, diceEdit]);
+    expect(notices).toEqual([]);
+
+    acceptSheetEdit(hpEdit!.id);
+    expect(hp()?.current).toBe(7);
+    expect(usePlayerDataStore.getState().pending).toEqual([diceEdit]);
+  });
+
+  it('drops an edit that is no longer valid and says so', () => {
+    useViewLinksStore.setState({ features: { ...features, sheetEdits: 'approve' } });
+    handleSheetEdit(thorin.id, request({ field: 'hp', value: 18 }), reply);
+    useEncounterStore.getState().update((d) => void (d.combatants[0]!.hp.max = 15));
+    const { id } = usePlayerDataStore.getState().pending[0]!;
+    expect(() => acceptSheetEdit(id)).toThrow('HP above the maximum of 15');
+    expect(usePlayerDataStore.getState().pending).toEqual([]);
+    expect(notices.at(-1)?.text).toBe('Not changed: HP above the maximum of 15');
+  });
+
   it('drops an accepted edit whose value the DM changed meanwhile', () => {
     useViewLinksStore.setState({ features: { ...features, sheetEdits: 'approve' } });
     handleSheetEdit(thorin.id, request({ field: 'hp', value: 7 }), reply);
     useEncounterStore.getState().update((d) => {
       d.combatants.find((c) => c.id === thorin.id)!.hp.current = 10;
     });
-    acceptSheetEdit(usePlayerDataStore.getState().pending[0]!.id);
+    const { id } = usePlayerDataStore.getState().pending[0]!;
+    expect(() => acceptSheetEdit(id)).toThrow('the value changed since the player asked');
+    expect(usePlayerDataStore.getState().pending).toEqual([]);
     expect(hp()?.current).toBe(10);
     const text = 'Not changed, the DM changed it meanwhile: Thorin: HP 12 → 7';
     expect(notices).toEqual([{ view: thorin.id, text, settles: { field: 'hp', value: 7 } }]);

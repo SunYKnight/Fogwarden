@@ -49,6 +49,13 @@ export class History {
     return this.past.at(-1);
   }
 
+  /** Drops the steps that changed the encounter's map, e.g. once another version of the map replaced it. */
+  dropMapSteps(): void {
+    const elsewhere = (entry: HistoryEntry) => entry.kind !== 'patches' || entry.scope !== 'map';
+    this.past = this.past.filter(elsewhere);
+    this.future = this.future.filter(elsewhere);
+  }
+
   clear(): void {
     this.past = [];
     this.future = [];

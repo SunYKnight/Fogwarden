@@ -8,6 +8,7 @@ import { useFogViewStore } from '@/render/fog/fogViewStore';
 import { useAppStore } from '@/state/appStore';
 import { useCalendarStore } from '@/state/calendarStore';
 import { useEncounterStore } from '@/state/encounterStore';
+import { registerPendingWrite } from '@/state/pendingWrites';
 import { currentDmScene } from '@/state/scene';
 import type { VisibilityRequest, VisibilityResponse } from '@/workers/visibilityProtocol';
 
@@ -119,10 +120,10 @@ export function startFogTracker(): () => void {
       if (scene?.map !== map || scene.terrain !== terrain || scene.ambientLight !== ambientLight) {
         scene = { map, terrain, ambientLight };
         requested = '';
-        const { grid, walls, openings, rooms, regions, lights } = map;
+        const { grid, walls, openings, rooms, regions, lights, props } = map;
         worker.postMessage({
           type: 'scene',
-          map: { grid, walls, openings, rooms, regions, lights, ambientLight },
+          map: { grid, walls, openings, rooms, regions, lights, props, ambientLight },
           terrain: { cols: terrain.cols, rows: terrain.rows, spacingFt: terrain.spacingFt, data: terrain.data },
         } satisfies VisibilityRequest);
       }
@@ -160,7 +161,17 @@ export function startFogTracker(): () => void {
   };
   worker.onerror = (event) => reportError(new Error(`Visibility worker: ${event.message}`));
 
-  const unsubscribers = [useEncounterStore.subscribe(update), useCalendarStore.subscribe(update)];
+  const unsubscribers = [
+    useEncounterStore.subscribe(update),
+    useCalendarStore.subscribe(update),
+    registerPendingWrite({
+      pending: () => persistTimer !== undefined,
+      flush: async () => {
+        clearTimeout(persistTimer);
+        persist();
+      },
+    }),
+  ];
   update();
 
   return () => {

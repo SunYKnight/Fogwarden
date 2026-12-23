@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BitSet } from '../binary';
 import { createMap } from '../model/factories';
-import type { BattleMap, LightLevel, Opening, Wall } from '../model';
+import type { BattleMap, LightLevel, MapLight, Opening, Prop, Wall } from '../model';
 import { HeightField } from '../terrain/heightfield';
 import {
   accumulateExplored,
@@ -417,5 +417,80 @@ describe('fog memory', () => {
     bits.set(5, true);
     expect(readFogBits(bits.toBase64(), 16).get(5)).toBe(true);
     expect(readFogBits(bits.toBase64(), 100).get(5)).toBe(false);
+  });
+});
+
+/** A pillar 5 ft wide and 8 ft high around (x, y). */
+function pillar(x: number, y: number, extra: Partial<Prop> = {}): Prop {
+  return {
+    id: 'p1',
+    name: 'Pillar',
+    asset: { area: 'data', path: 'pillar.glb' },
+    position: [x, 0, y],
+    rotationDeg: [0, 0, 0],
+    scale: [5, 8, 5],
+    projectMap: false,
+    occludesSight: true,
+    blocksMovement: true,
+    walkable: false,
+    bounds: { min: [-0.5, 0, -0.5], max: [0.5, 1, 0.5] },
+    ...extra,
+  };
+}
+
+describe('props that occlude sight', () => {
+  const west = viewer(2.5, 27.5);
+
+  it('hide what is behind them but not themselves or what is beside them', () => {
+    const visible = see({ ...testMap(), props: [pillar(22.5, 27.5)] }, [west]);
+    expect(visible(4, 5)).toBe(true);
+    expect(visible(5, 5)).toBe(false);
+    expect(visible(9, 5)).toBe(false);
+    expect(visible(9, 0)).toBe(true);
+  });
+
+  it('hide nothing with the switch off or before the model is measured', () => {
+    for (const extra of [{ occludesSight: false }, { bounds: undefined }]) {
+      expect(see({ ...testMap(), props: [pillar(22.5, 27.5, extra)] }, [west])(9, 5)).toBe(true);
+    }
+  });
+
+  it('let a viewer look over them when they are low', () => {
+    const crate = pillar(22.5, 27.5, { scale: [5, 1, 5] });
+    expect(see({ ...testMap(), props: [crate] }, [west])(9, 5)).toBe(true);
+  });
+
+  it('follow their turn: a turned screen hides what it stands across', () => {
+    const screen = (rotationDeg: number) => pillar(22.5, 27.5, { scale: [30, 8, 1], rotationDeg: [0, rotationDeg, 0] });
+    const row = (rotationDeg: number) => see({ ...testMap(), props: [screen(rotationDeg)] }, [west])(9, 4);
+    expect(row(0)).toBe(true);
+    expect(row(90)).toBe(false);
+  });
+
+  it('never blind a creature standing in or on them', () => {
+    const map = { ...testMap(), props: [pillar(27.5, 27.5, { scale: [15, 8, 15] })] };
+    const inside = see(map, [viewer(27.5, 27.5)]);
+    const onTop = see(map, [viewer(27.5, 27.5, { position: { x: 27.5, y: 27.5, elevationFt: 8 } })]);
+    for (const visible of [inside, onTop]) {
+      expect([visible(0, 5), visible(9, 5), visible(5, 0), visible(5, 9)]).toEqual([true, true, true, true]);
+    }
+  });
+
+  it('throw a shadow', () => {
+    const torch: MapLight = {
+      id: 'l1',
+      name: 'Torch',
+      position: { x: 2.5, y: 27.5, elevationFt: 5 },
+      brightFt: 60,
+      dimFt: 0,
+      color: '#ffffff',
+      enabled: true,
+      attachedTo: null,
+    };
+    const dark = { ...testMap('darkness'), lights: [torch] };
+    // From the south both cells are in plain sight; only the light decides.
+    const watcher = viewer(37.5, 47.5);
+    expect(see(dark, [watcher])(9, 5)).toBe(true);
+    expect(see({ ...dark, props: [pillar(22.5, 27.5)] }, [watcher])(9, 5)).toBe(false);
   });
 });

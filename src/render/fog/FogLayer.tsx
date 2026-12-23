@@ -1,4 +1,5 @@
-import { useEffect, useMemo } from 'react';
+import { invalidate } from '@react-three/fiber';
+import { useLayoutEffect, useMemo } from 'react';
 import { DataTexture, LinearFilter, RedFormat, UnsignedByteType } from 'three';
 import { base64ToBytes } from '@/core/binary';
 import { FOG_UNKNOWN, FOG_VISIBLE } from '@/core/vision/fog';
@@ -69,7 +70,8 @@ export function FogLayer() {
   const { uniforms, mode } = useMapRender();
   const image = useFogImage(mode);
 
-  useEffect(() => {
+  // Before the first frame: until then the texture shows the whole map.
+  useLayoutEffect(() => {
     const current = uniforms.uFog.value;
     const sameSize = current.image.width === image.width && current.image.height === image.height;
     if (mode !== 'editor' && sameSize) {
@@ -79,6 +81,7 @@ export function FogLayer() {
       uniforms.uFog.value = fogTexture(image);
       current.dispose();
     }
+    invalidate();
   }, [image, mode, uniforms]);
 
   return mode === 'dm' ? <BrushOutline /> : null;

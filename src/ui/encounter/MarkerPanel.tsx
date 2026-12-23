@@ -11,8 +11,12 @@ import { endAreaById, patchMapRegion, removeMapRegion } from './areaCommands';
 import { AreaEffectFields } from './AreaEffectFields';
 import { AreaTemplatePicker } from './AreaPicker';
 import { AreaTargets } from './AreaTargets';
+import { useEncounterFields } from './encounterFields';
 import { FROM_COMBATANT, FROM_ITEM, FROM_NONE, useEncounterUi } from './encounterUiStore';
 import { MapSwitchPanel } from './MapSwitchPanel';
+
+/** What placed areas are shown by: who made them and how long they last. */
+type AreaEncounter = Pick<Encounter, 'markers' | 'combatants' | 'round' | 'turnIndex'>;
 
 /** Region kinds that change the game where they lie; the map editor has the others too. */
 const MAP_EFFECT_KINDS = ['obscured', 'light', 'difficult', 'hazard'] as const;
@@ -142,7 +146,7 @@ function MapEffects() {
 }
 
 /** Label, lifetime, source and rules of a cast or thrown area; every committed field is one undo step. */
-function PlacedAreaForm({ marker, encounter }: { marker: AreaMarker; encounter: Encounter }) {
+function PlacedAreaForm({ marker, encounter }: { marker: AreaMarker; encounter: AreaEncounter }) {
   const names = new Map(encounter.combatants.map((c) => [FROM_COMBATANT + c.id, c.name]));
   const from = sourceCode(marker);
   const rounds = marker.expires ? roundsLeft(encounter, marker.expires) : null;
@@ -224,7 +228,7 @@ function PlacedAreaForm({ marker, encounter }: { marker: AreaMarker; encounter: 
   );
 }
 
-function PlacedAreaRow({ marker, encounter }: { marker: AreaMarker; encounter: Encounter }) {
+function PlacedAreaRow({ marker, encounter }: { marker: AreaMarker; encounter: AreaEncounter }) {
   const targetsId = useEncounterUi((s) => s.areaTargetsId);
   const [editing, setEditing] = useState(false);
   const listed = marker.id === targetsId;
@@ -281,7 +285,7 @@ function PlacedAreaRow({ marker, encounter }: { marker: AreaMarker; encounter: E
 }
 
 /** Areas cast or thrown during play, under the creature or item they come from. */
-function PlacedAreas({ encounter }: { encounter: Encounter }) {
+function PlacedAreas({ encounter }: { encounter: AreaEncounter }) {
   const sources = [...new Set(encounter.markers.map((m) => areaSourceName(encounter, m)))];
   return (
     <Section title={`Cast and thrown · ${encounter.markers.length}`}>
@@ -308,18 +312,21 @@ function PlacedAreas({ encounter }: { encounter: Encounter }) {
  * Areas tab: what is part of the place (map), what was cast or thrown (encounter) with who made it and how
  * long it lasts, the picker for new areas, and the map's lights and doors.
  */
-export function MarkerPanel({ encounter }: { encounter: Encounter }) {
+export function MarkerPanel() {
+  const encounter = useEncounterFields('markers', 'combatants', 'round', 'turnIndex');
   const targetsId = useEncounterUi((s) => s.areaTargetsId);
-  const selected = encounter.markers.find((m) => m.id === targetsId);
+  const selected = encounter?.markers.find((m) => m.id === targetsId);
   return (
-    <div className="col">
-      {selected && <AreaTargets key={selected.id} marker={selected} encounter={encounter} />}
-      <PlacedAreas encounter={encounter} />
-      <MapEffects />
-      <Section title="Place an area" collapsible>
-        <AreaTemplatePicker />
-      </Section>
-      <MapSwitchPanel encounter={encounter} />
-    </div>
+    encounter && (
+      <div className="col">
+        {selected && <AreaTargets key={selected.id} marker={selected} combatants={encounter.combatants} />}
+        <PlacedAreas encounter={encounter} />
+        <MapEffects />
+        <Section title="Place an area" collapsible>
+          <AreaTemplatePicker />
+        </Section>
+        <MapSwitchPanel />
+      </div>
+    )
   );
 }

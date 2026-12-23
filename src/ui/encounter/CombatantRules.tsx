@@ -4,6 +4,7 @@ import { creatureResources } from '@/core/rules/resources';
 import { useAppStore } from '@/state/appStore';
 import {
   addEffect,
+  deathSavesOf,
   describeExpiry,
   effectExpiry,
   removeEffect,
@@ -18,6 +19,7 @@ import { NumberField, SelectField, TextField } from '../components/fields';
 import { titleCase } from '../creature/StatBlock';
 import { Button, conditionRule, Section, Term } from '../kit';
 import { patchCombatant, setCarriedLight, toggleCondition, TORCH } from './combatantCommands';
+import { useEncounterFields } from './encounterFields';
 
 /** Row of `total` pips, the first `used` filled; clicking a pip fills up to it or empties from it. */
 function Pips({
@@ -52,10 +54,10 @@ function Pips({
 /** Success and failure pips, roll and stabilize for a player character at 0 hit points. */
 export function DeathSaves({ c }: { c: Combatant }) {
   const notify = useAppStore((s) => s.notify);
-  const { successes, failures } = c.deathSaves;
-  const status = failures >= 3 ? 'Dead' : successes >= 3 ? 'Stable' : 'Dying';
-  const set = (key: 'successes' | 'failures', value: number) =>
-    patchCombatant(c.id, `Death saves of ${c.name}`, (d) => void (d.deathSaves[key] = value));
+  const { successes, failures, stable } = c.deathSaves;
+  const status = failures >= 3 ? 'Dead' : stable ? 'Stable' : 'Dying';
+  const set = (passed: number, failed: number) =>
+    patchCombatant(c.id, `Death saves of ${c.name}`, (d) => void (d.deathSaves = deathSavesOf(passed, failed)));
   const roll = () => {
     let natural = 0;
     patchCombatant(c.id, `Death save ${c.name}`, (d, encounter) => {
@@ -67,9 +69,9 @@ export function DeathSaves({ c }: { c: Combatant }) {
     <Section title={`Death saves · ${status}`}>
       <div className="death-saves">
         <span className="muted small">Successes</span>
-        <Pips label="Success" total={3} used={successes} tone="good" onChange={(v) => set('successes', v)} />
+        <Pips label="Success" total={3} used={successes} tone="good" onChange={(v) => set(v, failures)} />
         <span className="muted small">Failures</span>
-        <Pips label="Failure" total={3} used={failures} tone="bad" onChange={(v) => set('failures', v)} />
+        <Pips label="Failure" total={3} used={failures} tone="bad" onChange={(v) => set(successes, v)} />
       </div>
       <div className="row">
         <Button icon="dice" label="Roll death save" disabled={status !== 'Dying'} onClick={roll} />
@@ -96,7 +98,7 @@ const DURATION_KINDS = Object.keys(DURATION_LABEL) as DurationKind[];
 const NO_CONDITION = 'none';
 
 function AddEffectForm({ c }: { c: Combatant }) {
-  const combatants = useEncounterStore((s) => s.encounter)?.combatants ?? [];
+  const combatants = useEncounterStore((s) => s.encounter?.combatants) ?? [];
   const current = useEncounterStore((s) => s.encounter && currentCombatant(s.encounter));
   const [name, setName] = useState('');
   const [condition, setCondition] = useState<Condition | typeof NO_CONDITION>(NO_CONDITION);
@@ -163,7 +165,7 @@ function AddEffectForm({ c }: { c: Combatant }) {
 /** Level 0 lifts the condition with any effect imposing it. */
 function setExhaustion(c: Combatant, level: number): void {
   patchCombatant(c.id, `Exhaustion of ${c.name}`, (d, e) => {
-    setCondition(d, 'exhaustion', level > 0);
+    setCondition(e, d, 'exhaustion', level > 0);
     if (level > 0) d.exhaustionLevel = level;
     else delete d.exhaustionLevel;
     addLog(e, 'note', level > 0 ? `${d.name}: exhaustion level ${level}` : `${d.name} is no longer exhausted`);
@@ -241,7 +243,7 @@ function ConcentrationRow({ c }: { c: Combatant }) {
 
 /** Concentration and timed effects; expired effects are removed when turns advance. */
 export function EffectsSection({ c }: { c: Combatant }) {
-  const encounter = useEncounterStore((s) => s.encounter);
+  const encounter = useEncounterFields('combatants');
   return (
     <Section title="Timed effects">
       <ConcentrationRow c={c} />

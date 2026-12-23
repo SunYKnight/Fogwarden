@@ -18,7 +18,7 @@ export function lightName(light: MapLight): string {
   return light.name.trim() === '' ? 'Light' : light.name;
 }
 
-export function lightLit(encounter: Encounter, light: MapLight): boolean {
+export function lightLit(encounter: Pick<Encounter, 'lightStates'>, light: MapLight): boolean {
   return encounter.lightStates[light.id] ?? light.enabled;
 }
 
@@ -26,7 +26,7 @@ export function openingName(opening: Opening): string {
   return `${opening.secret ? 'Secret ' : ''}${opening.kind}`;
 }
 
-export function openingState(encounter: Encounter, opening: Opening): OpeningState {
+export function openingState(encounter: Pick<Encounter, 'openingStates'>, opening: Opening): OpeningState {
   return encounter.openingStates[opening.id] ?? opening.state;
 }
 

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import type { Combatant, Creature, Encounter } from '@/core/model';
+import { memo, useCallback, useRef } from 'react';
+import type { Combatant, Creature } from '@/core/model';
 import { SIDE_COLORS } from '@/render/tokens/tokenMaterials';
 import { currentCombatant, missingInitiative, moveCombatant } from '@/state/encounterActions';
 import { useEncounterStore } from '@/state/encounterStore';
@@ -8,6 +8,7 @@ import { OptionalNumberInput } from '../creature/creatureFields';
 import { Button, Icon, openContextMenu } from '../kit';
 import { clickCombatant, patchCombatant, rollInitiativeFor, sortInitiative, stepTurn } from './combatantCommands';
 import { useCreature } from './creatureLookup';
+import { useEncounterFields } from './encounterFields';
 import { activeGroup, useEncounterUi } from './encounterUiStore';
 import { HpBar } from './HpBar';
 import { openCombatantMenu } from './tokenMenu';
@@ -18,9 +19,10 @@ interface RowProps {
   selected: boolean;
   /** Its player was asked to roll its initiative and has not yet. */
   waiting: boolean;
-  onDragStart: () => void;
-  onDrop: () => void;
-  onDragEnd: () => void;
+  index: number;
+  /** The row a drag began on; null once it is over. */
+  onDrag: (index: number | null) => void;
+  onDrop: (index: number) => void;
 }
 
 /**
@@ -38,7 +40,8 @@ function rowNames(c: Combatant, creature: Creature | null): { name: string; subt
   return match ? { name: match[1]!, subtitle: match[2]! } : { name: c.name, subtitle };
 }
 
-function StripRow({ c, current, selected, waiting, onDragStart, onDrop, onDragEnd }: RowProps) {
+/** One combatant; it renders again only when it changes itself, not with every other row. */
+const StripRow = memo(function StripRow({ c, current, selected, waiting, index, onDrag, onDrop }: RowProps) {
   const classes = ['strip-row', current ? 'current' : '', selected ? 'selected' : '', c.hp.current <= 0 ? 'down' : ''];
   const { name, subtitle } = rowNames(c, useCreature(c.creature));
   return (
@@ -65,10 +68,10 @@ function StripRow({ c, current, selected, waiting, onDragStart, onDrop, onDragEn
         e.preventDefault();
         openCombatantMenu(c.id, e.clientX, e.clientY);
       }}
-      onDragStart={onDragStart}
+      onDragStart={() => onDrag(index)}
+      onDragEnd={() => onDrag(null)}
       onDragOver={(e) => e.preventDefault()}
-      onDrop={onDrop}
-      onDragEnd={onDragEnd}
+      onDrop={() => onDrop(index)}
       title={`${c.name} · ${c.side} · AC ${c.armorClass} · Shift+click adds to the selection, right-click for actions`}
     >
       <span className="turn-marker">{current && <Icon name="play" size={12} title="Current turn" />}</span>
@@ -98,17 +101,16 @@ function StripRow({ c, current, selected, waiting, onDragStart, onDrop, onDragEn
       />
     </div>
   );
-}
+});
 
 /**
  * Rounds and turns: Previous and Next turn during combat, rolling and starting before it. The one primary
  * button of Play lives here.
  */
-function TurnNavigation({ encounter }: { encounter: Encounter }) {
-  const empty = encounter.combatants.length === 0;
+function TurnNavigation({ round, empty }: { round: number; empty: boolean }) {
   const ownInitiative = useViewLinksStore((s) => s.features.ownInitiative);
   const groupInitiative = useEncounterUi((s) => s.groupInitiative);
-  return encounter.round > 0 ? (
+  return round > 0 ? (
     <div className="strip-turn">
       <Button
         icon="previous"
@@ -179,38 +181,47 @@ function MissingInitiative({ missing }: { missing: Combatant[] }) {
 }
 
 /** Left column of Play: the turn order and turn changes; everything else about a combatant is in the dock. */
-export function InitiativeStrip({ encounter }: { encounter: Encounter }) {
+export function InitiativeStrip() {
+  const encounter = useEncounterFields('combatants', 'round', 'turnIndex', 'initiativeAsked');
   const selectedId = useEncounterStore((s) => s.selectedCombatantId);
   const groupIds = useEncounterUi((s) => s.groupIds);
   const group = activeGroup(groupIds, selectedId);
   const update = useEncounterStore((s) => s.update);
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
-  const currentId = currentCombatant(encounter)?.id;
-  const empty = encounter.combatants.length === 0;
-  const missing = missingInitiative(encounter);
+  // The row being dragged; nothing on screen depends on it.
+  const dragged = useRef<number | null>(null);
+  const drag = useCallback((index: number | null) => void (dragged.current = index), []);
+  const drop = useCallback(
+    (index: number) => {
+      const from = dragged.current;
+      if (from !== null && from !== index) update((d) => moveCombatant(d, from, index), 'Reorder');
+    },
+    [update],
+  );
+  const combatants = encounter?.combatants ?? [];
+  const round = encounter?.round ?? 0;
+  const currentId = encounter && currentCombatant(encounter)?.id;
+  const empty = combatants.length === 0;
+  const missing = encounter ? missingInitiative(encounter) : [];
 
   return (
     <aside className="play-strip" aria-label="Initiative">
       <div className="strip-head">
         <h2>Initiative</h2>
-        <span className="muted small">{encounter.round > 0 ? `Round ${encounter.round}` : 'Not started'}</span>
+        <span className="muted small">{round > 0 ? `Round ${round}` : 'Not started'}</span>
       </div>
-      <TurnNavigation encounter={encounter} />
+      <TurnNavigation round={round} empty={empty} />
       {missing.length > 0 && <MissingInitiative missing={missing} />}
       <div className="strip-list">
-        {encounter.combatants.map((c, i) => (
+        {combatants.map((c, i) => (
           <StripRow
             key={c.id}
             c={c}
             current={c.id === currentId}
             selected={c.id === selectedId || group.includes(c.id)}
             waiting={missing.includes(c)}
-            onDragStart={() => setDragIndex(i)}
-            onDrop={() => {
-              if (dragIndex !== null && dragIndex !== i) update((d) => moveCombatant(d, dragIndex, i), 'Reorder');
-              setDragIndex(null);
-            }}
-            onDragEnd={() => setDragIndex(null)}
+            index={i}
+            onDrag={drag}
+            onDrop={drop}
           />
         ))}
         {empty && <p className="muted small strip-empty">Add creatures and player characters to start.</p>}
@@ -236,8 +247,7 @@ export function InitiativeStrip({ encounter }: { encounter: Encounter }) {
                 {
                   label: 'Roll for NPCs only',
                   icon: 'dice',
-                  run: () =>
-                    rollInitiativeFor(encounter.combatants.filter((c) => c.side !== 'player').map((c) => c.id)),
+                  run: () => rollInitiativeFor(combatants.filter((c) => c.side !== 'player').map((c) => c.id)),
                 },
                 { label: 'Sort by initiative (ties by Dex)', icon: 'list', run: sortInitiative },
                 {

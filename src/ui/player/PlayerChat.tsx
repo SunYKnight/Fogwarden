@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { PLAYER_CHAT_MAX, type SyncPayload } from '@/sync/protocol';
+import { PLAYER_CHAT_MAX } from '@/sync/protocol';
+import type { PlayerSend } from './playerSend';
 import { usePlayerStore } from './playerStore';
 
 const NOTICE_MS = 6000;
 
 /**
  * The Chat tab on a character's own link: every line this view may read, newest at the bottom, marked read
- * while shown. With `canWrite` the player writes to everyone or only to the DM; shared rolls show either way.
+ * while shown. With `canWrite` the player writes to everyone or only to the DM; shared rolls show either way. A
+ * line that could not leave stays in the box.
  */
-export function PlayerChat({ canWrite, send }: { canWrite: boolean; send: (payload: SyncPayload) => void }) {
+export function PlayerChat({ canWrite, send }: { canWrite: boolean; send: PlayerSend }) {
   const lines = usePlayerStore((s) => s.chat);
   const markChatRead = usePlayerStore((s) => s.markChatRead);
   const [text, setText] = useState('');
@@ -22,8 +24,7 @@ export function PlayerChat({ canWrite, send }: { canWrite: boolean; send: (paylo
 
   const submit = () => {
     const line = text.trim();
-    if (line !== '') {
-      send({ type: 'chat', text: line, to: toDm ? 'dm' : 'all' });
+    if (line !== '' && send({ type: 'chat', text: line, to: toDm ? 'dm' : 'all' })) {
       setText('');
     }
   };

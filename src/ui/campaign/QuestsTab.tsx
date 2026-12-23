@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { mergeText } from '@/core/campaign/mergeText';
 import { QUEST_STATUSES, type Quest, type QuestStatus } from '@/core/campaign/quests';
 import { nowIso } from '@/core/model';
 import { QUESTS } from '@/data/campaignFiles';
@@ -17,23 +18,15 @@ const STATUS: Record<QuestStatus, { label: string; icon: IconName; chip: string 
 /** Quests by status (open first), each with Markdown notes. */
 export function QuestsTab({ campaignId }: CampaignTabProps) {
   const reportError = useAppStore((s) => s.reportError);
-  const { files, docs, problems, put, update, remove: removeDoc } = useCampaignDocs(campaignId, QUESTS);
+  const { files, docs, problems, add, update, remove: removeDoc } = useCampaignDocs(campaignId, QUESTS);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const selected = (docs ?? []).find((q) => q.id === selectedId) ?? null;
 
   const create = async (name: string) => {
     const at = nowIso();
-    const quest: Quest = {
-      id: await files.newId(QUESTS, name),
-      name,
-      status: 'open',
-      createdAt: at,
-      updatedAt: at,
-      notes: '',
-    };
-    const saved = await files.save(QUESTS, quest);
-    put(saved);
+    const quest: Omit<Quest, 'id'> = { name, status: 'open', createdAt: at, updatedAt: at, notes: '' };
+    const saved = await add(async () => files.save(QUESTS, { ...quest, id: await files.newId(QUESTS, name) }));
     setSelectedId(saved.id);
     useAppStore.getState().notify(`Created "${saved.name}"`, 'success');
   };
@@ -124,7 +117,7 @@ export function QuestsTab({ campaignId }: CampaignTabProps) {
             label={`Notes on ${selected.name}`}
             placeholder="Who gave it, the reward, leads, what is still unknown."
             value={selected.notes}
-            onCommit={(notes) => update(selected.id, { notes })}
+            onCommit={(notes, base) => update(selected.id, (d) => ({ notes: mergeText(base, notes, d.notes) }))}
           />
         </div>
       ) : (

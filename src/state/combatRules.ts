@@ -1,10 +1,12 @@
 import {
+  freshDeathSaves,
   newId,
   type AreaSave,
   type Combatant,
   type Condition,
   type Creature,
   type DamageType,
+  type DeathSaves,
   type EffectExpiry,
   type Encounter,
 } from '@/core/model';
@@ -13,8 +15,17 @@ import { areaDamage, type DamageResponse } from '@/core/rules/areaEffects';
 import { rollDice, type DiceRoll } from '@/core/rules/dice';
 import { splitXp } from '@/core/rules/difficulty';
 import { creatureResources } from '@/core/rules/resources';
-import { expireArea } from './areaLifetime';
-import { addLog, applyDamage, currentCombatant, describeRoll, nextTurn, type Rng } from './encounterActions';
+import { expireArea, roundsLeft } from './areaLifetime';
+import {
+  addLog,
+  applyDamage,
+  currentCombatant,
+  describeRoll,
+  nextTurn,
+  removeCombatant,
+  type HitPoints,
+  type Rng,
+} from './encounterActions';
 
 /**
  * Combat upkeep used inside `useEncounterStore.getState().update(recipe)`: timed effects, turn start
@@ -54,9 +65,21 @@ export function effectExpiry(encounter: Encounter, targetId: string, duration: E
   return expiry;
 }
 
-export function describeExpiry(encounter: Encounter, expires: EffectExpiry): string {
+export function describeExpiry(encounter: Pick<Encounter, 'combatants'>, expires: EffectExpiry): string {
   const who = encounter.combatants.find((c) => c.id === expires.turnOf)?.name ?? 'a removed combatant';
   return `${expires.at} of ${who}'s turn, round ${expires.round}`;
+}
+
+// The incapacitated condition and those that include it (SRD).
+const INCAPACITATING: readonly Condition[] = ['incapacitated', 'paralyzed', 'petrified', 'stunned', 'unconscious'];
+
+/** Adds `condition`; an incapacitating one ends concentration, and with it the areas it holds (`settleAreas`). */
+function imposeCondition(encounter: Encounter, combatant: Combatant, condition: Condition): void {
+  if (!combatant.conditions.includes(condition)) combatant.conditions.push(condition);
+  if (combatant.concentrating && INCAPACITATING.includes(condition)) {
+    combatant.concentrating = false;
+    addLog(encounter, 'note', `${combatant.name} loses concentration (${condition})`);
+  }
 }
 
 export function addEffect(
@@ -67,9 +90,9 @@ export function addEffect(
   expires: EffectExpiry | null,
 ): void {
   combatant.effects.push({ id: newId(), name, condition, expires });
-  if (condition && !combatant.conditions.includes(condition)) combatant.conditions.push(condition);
   const until = expires ? ` until the ${describeExpiry(encounter, expires)}` : '';
   addLog(encounter, 'note', `${combatant.name}: ${name}${until}`);
+  if (condition) imposeCondition(encounter, combatant, condition);
 }
 
 /** Drops effects with their conditions unless another remaining effect imposes the same one. */
@@ -90,12 +113,12 @@ export function removeEffect(encounter: Encounter, combatant: Combatant, effectI
 }
 
 /** Imposes or lifts `condition` by hand; a timed effect imposing it ends with it. */
-export function setCondition(combatant: Combatant, condition: Condition, on: boolean): void {
-  if (!on) {
+export function setCondition(encounter: Encounter, combatant: Combatant, condition: Condition, on: boolean): void {
+  if (on) {
+    imposeCondition(encounter, combatant, condition);
+  } else {
     combatant.conditions = combatant.conditions.filter((c) => c !== condition);
     combatant.effects = combatant.effects.filter((e) => e.condition !== condition);
-  } else if (!combatant.conditions.includes(condition)) {
-    combatant.conditions = [...combatant.conditions, condition];
   }
 }
 
@@ -147,14 +170,18 @@ function crossesLairCount(from: number, to: number): boolean {
 }
 
 /**
- * Next turn with its upkeep: effects and placed areas ending with the previous turn or at the start of the
- * new one expire, a lair reminder when initiative 20 passes, then the new combatant's legendary actions and
- * recharges. Returns the names of the creatures due a lair action.
+ * Upkeep between the turn of `previous` (null before combat) in `previousRound` and the one that now runs:
+ * effects and placed areas ending with the former or at the start of the latter expire, a lair reminder when
+ * initiative 20 passes, then the new combatant's legendary actions and recharges. Returns the names of the
+ * creatures due a lair action.
  */
-export function advanceTurn(encounter: Encounter, creatureOf: CreatureOf, rng?: Rng): string[] {
-  const previous = currentCombatant(encounter);
-  const previousRound = encounter.round;
-  nextTurn(encounter);
+function changeTurn(
+  encounter: Encounter,
+  previous: Combatant | null,
+  previousRound: number,
+  creatureOf: CreatureOf,
+  rng?: Rng,
+): string[] {
   const current = currentCombatant(encounter);
   if (previous) expireEffects(encounter, { round: previousRound, turnOf: previous.id, at: 'end' });
   if (previous) expireAreas(encounter, { round: previousRound, turnOf: previous.id, at: 'end' });
@@ -183,34 +210,89 @@ export function advanceTurn(encounter: Encounter, creatureOf: CreatureOf, rng?: 
   return names;
 }
 
+/** Next turn with its upkeep; returns the names of the creatures due a lair action. */
+export function advanceTurn(encounter: Encounter, creatureOf: CreatureOf, rng?: Rng): string[] {
+  const previous = currentCombatant(encounter);
+  const previousRound = encounter.round;
+  nextTurn(encounter);
+  return changeTurn(encounter, previous, previousRound, creatureOf, rng);
+}
+
+/**
+ * Takes a combatant out. When its turn was running, that turn ends and the next combatant's starts with all its
+ * upkeep; the names of the creatures due a lair action come back, null when the turn stays where it was.
+ */
+export function removeFromFight(encounter: Encounter, id: string, creatureOf: CreatureOf, rng?: Rng): string[] | null {
+  const previous = currentCombatant(encounter);
+  const previousRound = encounter.round;
+  removeCombatant(encounter, id);
+  return previous?.id === id ? changeTurn(encounter, previous, previousRound, creatureOf, rng) : null;
+}
+
+/** `expires` counted for the next fight, which opens in round 1, with as much left as in the running one. */
+function carriedExpiry(encounter: Encounter, expires: EffectExpiry): EffectExpiry {
+  // Counted to a start it lasts whole rounds from round 1 on (`areaExpiry`);
+  // counted to an end, round 1 already holds the first turn that is left.
+  const first = expires.at === 'start' ? 1 : 0;
+  return { ...expires, round: Math.max(1, roundsLeft(encounter, expires) + first) };
+}
+
+/** Back to before combat; timed effects and areas keep the rounds they have left. */
+export function leaveCombat(encounter: Encounter): void {
+  // A second device may have ended the combat already.
+  const timed = encounter.round > 0 ? [...encounter.combatants.flatMap((c) => c.effects), ...encounter.markers] : [];
+  timed.forEach((each) => {
+    if (each.expires) each.expires = carriedExpiry(encounter, each.expires);
+  });
+  encounter.round = 0;
+  encounter.turnIndex = 0;
+  encounter.turnStart = null;
+  encounter.initiativeAsked = [];
+}
+
 /** 5e: DC 10 or half the damage taken, whichever is higher. */
 export function concentrationDc(damage: number): number {
   return Math.max(10, Math.floor(damage / 2));
 }
 
+/** Counted saves as the rules read them: a third success makes stable, which clears both counts. */
+export function deathSavesOf(successes: number, failures: number): DeathSaves {
+  return successes >= 3 && failures < 3
+    ? { successes: 0, failures: 0, stable: true }
+    : { successes, failures, stable: false };
+}
+
 function failDeathSave(encounter: Encounter, combatant: Combatant, count: number, why: string): void {
   const failures = Math.min(3, combatant.deathSaves.failures + count);
-  combatant.deathSaves = { successes: combatant.deathSaves.successes % 3, failures };
+  combatant.deathSaves = deathSavesOf(combatant.deathSaves.successes, failures);
   addLog(encounter, 'roll', `${combatant.name} ${why}: death save failure (${failures}/3)`);
   if (failures === 3) addLog(encounter, 'death', `${combatant.name} dies (3 failed death saves)`);
 }
 
 /**
- * Rule consequences of a hit point change from `before`: damage to a dying player character fails a death
- * save (and ends stability), a character back above 0 starts fresh, concentration ends at 0 HP. Returns the
- * concentration save DC the damage calls for, null when none.
+ * Rule consequences of a hit point change from `before`. Damage to a player character at 0 HP fails a death save,
+ * two from a critical hit, and ends stability; damage of at least the maximum beyond 0 HP kills at once. A
+ * character back above 0 starts fresh, concentration ends at 0 HP. Returns the concentration save DC the damage
+ * calls for, null when none.
  */
 export function settleHpChange(
   encounter: Encounter,
   combatant: Combatant,
-  before: number,
+  before: HitPoints,
   damage: number,
+  critical = false,
 ): number | null {
-  const { successes, failures } = combatant.deathSaves;
-  if (combatant.side === 'player' && before <= 0 && damage > 0 && failures < 3) {
-    failDeathSave(encounter, combatant, 1, `takes damage at 0 HP`);
+  const { hp, deathSaves } = combatant;
+  const mortal = combatant.side === 'player' && damage > 0 && hp.current <= 0 && deathSaves.failures < 3;
+  const beyond = damage - before.temp - Math.max(0, before.current);
+  if (mortal && beyond >= hp.max) {
+    combatant.deathSaves = deathSavesOf(0, 3);
+    addLog(encounter, 'death', `${combatant.name} dies outright (${beyond} damage beyond 0 HP, maximum ${hp.max})`);
+  } else if (mortal && before.current <= 0) {
+    failDeathSave(encounter, combatant, critical ? 2 : 1, `takes ${critical ? 'a critical hit' : 'damage'} at 0 HP`);
+  } else if (hp.current > 0 && (deathSaves.successes + deathSaves.failures > 0 || deathSaves.stable)) {
+    combatant.deathSaves = freshDeathSaves();
   }
-  if (combatant.hp.current > 0 && successes + failures > 0) combatant.deathSaves = { successes: 0, failures: 0 };
   if (combatant.concentrating && combatant.hp.current <= 0) {
     combatant.concentrating = false;
     addLog(encounter, 'note', `${combatant.name} loses concentration (0 HP)`);
@@ -240,11 +322,11 @@ export function rollDeathSave(encounter: Encounter, combatant: Combatant, rng?: 
   const natural = roll.total;
   if (natural === 20) {
     combatant.hp.current = 1;
-    combatant.deathSaves = { successes: 0, failures: 0 };
+    combatant.deathSaves = freshDeathSaves();
     addLog(encounter, 'roll', `${combatant.name} death save: natural 20, regains 1 HP`);
   } else if (natural >= 10) {
     const successes = Math.min(3, combatant.deathSaves.successes + 1);
-    combatant.deathSaves.successes = successes;
+    combatant.deathSaves = deathSavesOf(successes, combatant.deathSaves.failures);
     const stable = successes === 3 ? ', stable' : '';
     addLog(encounter, 'roll', `${combatant.name} death save: ${natural}, success (${successes}/3)${stable}`);
   } else {
@@ -260,7 +342,7 @@ export function rollDeathSave(encounter: Encounter, combatant: Combatant, rng?: 
 
 /** Spare the Dying, a Medicine check and the like. */
 export function stabilize(encounter: Encounter, combatant: Combatant): void {
-  combatant.deathSaves.successes = 3;
+  combatant.deathSaves = deathSavesOf(3, 0);
   addLog(encounter, 'note', `${combatant.name} is stable`);
 }
 
@@ -324,13 +406,13 @@ export function applyAreaDamage(
     const combatant = encounter.combatants.find((c) => c.id === hit.id);
     if (combatant) {
       const amount = areaDamage(rolled, hit.saved, halfOnSuccess, hit.response);
-      const before = combatant.hp.current;
+      const before = { ...combatant.hp };
       combatant.hp = applyDamage(combatant.hp, amount);
       const how = `${hit.saved ? 'saved' : 'failed'}${RESPONSE_NOTE[hit.response]}`;
       addLog(
         encounter,
         'damage',
-        `${label}: ${combatant.name} takes ${amount} ${type} (${how}): ${before} → ${combatant.hp.current} HP`,
+        `${label}: ${combatant.name} takes ${amount} ${type} (${how}): ${before.current} → ${combatant.hp.current} HP`,
       );
       const dc = settleHpChange(encounter, combatant, before, amount);
       if (dc !== null) owed[combatant.id] = dc;
@@ -349,9 +431,9 @@ export interface XpAward {
 }
 
 /** XP of enemies at 0 HP, split evenly among the player characters (remainder dropped). */
-export function combatXp(encounter: Encounter, xpOf: (combatant: Combatant) => number): XpAward {
-  const defeated = encounter.combatants.filter((c) => c.side === 'enemy' && c.hp.current <= 0);
-  const characters = encounter.combatants.filter((c) => c.side === 'player').map((c) => c.name);
+export function combatXp(combatants: readonly Combatant[], xpOf: (combatant: Combatant) => number): XpAward {
+  const defeated = combatants.filter((c) => c.side === 'enemy' && c.hp.current <= 0);
+  const characters = combatants.filter((c) => c.side === 'player').map((c) => c.name);
   const total = defeated.reduce((sum, c) => sum + xpOf(c), 0);
   const share = splitXp(total, characters.length);
   return { total, defeated: defeated.map((c) => c.name), characters, share };

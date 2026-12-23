@@ -1,6 +1,5 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
-import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { isVideoAsset } from '@/core/atmosphere/media';
 import { formatUvtt } from '@/core/export/uvtt';
 import type { BattleMap } from '@/core/model';
@@ -9,7 +8,7 @@ import { writeFileBytes } from '@/data/tauriStorage';
 import { exportMapGlb, type MapGlbSources } from '@/render/export/mapGlb';
 import { renderMapPicture, sideImages } from '@/render/export/mapPicture';
 import { loadVideoTexture } from '@/render/loadVideoTexture';
-import { loadGltf } from '@/render/props/useModel';
+import { exportModels } from '@/render/props/useModel';
 import { useAppStore } from '@/state/appStore';
 import type { IconName } from '../kit';
 
@@ -97,13 +96,17 @@ async function exportBytes(
     case 'glb': {
       // The texture shows the grid when the 3D view does.
       const picture = await renderMapPicture(map, battlemap, { grid: map.grid.show, mimeType: 'image/jpeg' });
+      const models = exportModels(repository.storage);
       const sources: MapGlbSources = {
         battlemap: picture,
         sideImages: (look) => sideImages(look, repository.storage),
-        // Exports keep the stored model textures whatever the graphics settings.
-        model: async (asset) => clone((await loadGltf(repository.storage, asset, null)).scene),
+        model: models.model,
       };
-      bytes = await exportMapGlb(map, terrain, sources, { lights: options.lights });
+      try {
+        bytes = await exportMapGlb(map, terrain, sources, { lights: options.lights });
+      } finally {
+        models.release();
+      }
       break;
     }
   }

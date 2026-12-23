@@ -2,7 +2,7 @@ import type { Draft } from 'immer';
 import type { AttackRoll, CarriedLight, Combatant, Condition, Encounter, LogEntry } from '@/core/model';
 import { standingIn } from '@/core/rules/areaEffects';
 import { useAppStore } from '@/state/appStore';
-import { advanceTurn, setCondition, settleHpChange } from '@/state/combatRules';
+import { advanceTurn, leaveCombat, removeFromFight, setCondition, settleHpChange } from '@/state/combatRules';
 import {
   addLog,
   applyDamage,
@@ -13,7 +13,6 @@ import {
   grantTempHp,
   identicalGroups,
   previousTurn,
-  removeCombatant,
   rollAttack,
   rollInitiative,
   sortByInitiative,
@@ -62,23 +61,26 @@ function hpLogText(change: HpChange, name: string, amount: number, before: numbe
   return change === 'temp' ? `${name} gains ${amount} temporary HP` : `${name} ${verb}: ${before} → ${after} HP`;
 }
 
-/** Damage also settles death saves and concentration and asks for the concentration save it calls for. */
-export function changeHp(id: string, change: HpChange, amount: number): void {
-  changeHpOfAll([id], change, amount);
+/**
+ * Damage also settles death saves, where a `critical` hit counts twice, and concentration, and asks for the
+ * concentration save it calls for.
+ */
+export function changeHp(id: string, change: HpChange, amount: number, critical = false): void {
+  changeHpOfAll([id], change, amount, critical);
 }
 
 /** `changeHp` for each of `ids` as one undo step, e.g. an area's damage to a Shift+click group. */
-export function changeHpOfAll(ids: readonly string[], change: HpChange, amount: number): void {
+export function changeHpOfAll(ids: readonly string[], change: HpChange, amount: number, critical = false): void {
   const owed: Record<string, number> = {};
   const who = ids.length === 1 ? nameOf(ids[0]!) : `${ids.length} creatures`;
   useEncounterStore.getState().update((d) => {
     d.combatants
       .filter((c) => ids.includes(c.id))
       .forEach((c) => {
-        const before = c.hp.current;
+        const before = { ...c.hp };
         c.hp = HP_CHANGES[change].apply(c.hp, amount);
-        addLog(d, HP_CHANGES[change].log, hpLogText(change, c.name, amount, before, c.hp.current));
-        const dc = settleHpChange(d, c, before, change === 'damage' ? amount : 0);
+        addLog(d, HP_CHANGES[change].log, hpLogText(change, c.name, amount, before.current, c.hp.current));
+        const dc = settleHpChange(d, c, before, change === 'damage' ? amount : 0, critical);
         if (dc !== null) owed[c.id] = dc;
       });
   }, `${HP_CHANGE_LABEL[change]} ${who}`);
@@ -88,7 +90,7 @@ export function changeHpOfAll(ids: readonly string[], change: HpChange, amount: 
 /** Hit points typed in directly; no damage was taken, so no saves follow. */
 export function setCurrentHp(id: string, value: number): void {
   patchCombatant(id, `HP of ${nameOf(id)}`, (c, encounter) => {
-    const before = c.hp.current;
+    const before = { ...c.hp };
     c.hp.current = value;
     settleHpChange(encounter, c, before, 0);
   });
@@ -97,8 +99,8 @@ export function setCurrentHp(id: string, value: number): void {
 export function toggleCondition(id: string, condition: Condition): void {
   patchCombatant(id, `Toggle ${condition} on ${nameOf(id)}`, (c, encounter) => {
     const on = c.conditions.includes(condition);
-    setCondition(c, condition, !on);
     addLog(encounter, 'note', `${c.name} ${on ? 'is no longer' : 'is'} ${condition}`);
+    setCondition(encounter, c, condition, !on);
   });
 }
 
@@ -142,13 +144,15 @@ export async function confirmRemoveFromEncounter(id: string): Promise<void> {
     ...(staying.length > 0 && { alternativeLabel: 'Remove, keep its areas' }),
   });
   if (choice !== 'cancel') {
+    let lair = null as string[] | null;
     useEncounterStore.getState().update((d) => {
       if (choice === 'confirm' && areas.length > 0) {
         d.markers = d.markers.filter((m) => m.sourceCombatantId !== id);
         addLog(d, 'note', `${labels} removed with ${name}`);
       }
-      removeCombatant(d, id);
+      lair = removeFromFight(d, id, (c) => findCreature(c.creature));
     }, `Remove ${name}`);
+    if (lair) showTurn(lair);
   }
 }
 
@@ -208,6 +212,16 @@ export function sortInitiative(): void {
   useEncounterStore.getState().update((d) => sortByInitiative(d, dexScore), 'Sort initiative');
 }
 
+/** Announces the lair actions due and selects the combatant whose turn it now is. */
+function showTurn(lair: readonly string[]): void {
+  if (lair.length > 0) useAppStore.getState().notify(`Lair action (initiative 20): ${lair.join(', ')}`, 'info');
+  // A rolled attack belongs to the turn it was rolled in.
+  useEncounterUi.setState({ targeting: null, attackResult: null });
+  const { encounter, select } = useEncounterStore.getState();
+  const current = encounter && currentCombatant(encounter);
+  if (current) select(current.id);
+}
+
 /**
  * Turn changes select the combatant whose turn it is, so its stat block and actions show up. Next turn runs
  * the turn upkeep (effects, legendary actions, recharges) and announces lair actions.
@@ -226,12 +240,7 @@ export function stepTurn(direction: 'next' | 'previous'): void {
     },
     direction === 'next' ? 'Next turn' : 'Previous turn',
   );
-  if (lair.length > 0) useAppStore.getState().notify(`Lair action (initiative 20): ${lair.join(', ')}`, 'info');
-  // A rolled attack belongs to the turn it was rolled in.
-  useEncounterUi.setState({ targeting: null, attackResult: null });
-  const { encounter, select } = useEncounterStore.getState();
-  const current = encounter && currentCombatant(encounter);
-  if (current) select(current.id);
+  showTurn(lair);
 }
 
 /**
@@ -242,10 +251,7 @@ export function endCombat(xp: string | null, loot: readonly string[]): void {
   useEncounterStore.getState().update((d) => {
     if (xp) addLog(d, 'xp', xp);
     loot.forEach((line) => addLog(d, 'loot', `Loot: ${line}`));
-    d.round = 0;
-    d.turnIndex = 0;
-    d.turnStart = null;
-    d.initiativeAsked = [];
+    leaveCombat(d);
     addLog(d, 'turn', COMBAT_ENDED_TEXT);
   }, 'End combat');
 }
@@ -339,7 +345,7 @@ function toggleGroup(id: string): void {
   const group = activeGroup(groupIds, selectedCombatantId);
   const base = group.length > 0 ? group : selectedCombatantId ? [selectedCombatantId] : [];
   const next = base.includes(id) ? base.filter((g) => g !== id) : [...base, id];
-  useEncounterUi.setState({ groupIds: next, quickAmount: '' });
+  useEncounterUi.setState({ groupIds: next });
   if (selectedCombatantId === null || !next.includes(selectedCombatantId)) select(next[0] ?? null);
 }
 
@@ -356,7 +362,7 @@ export function clickCombatant(id: string, additive: boolean): void {
   } else if (additive) {
     toggleGroup(id);
   } else {
-    useEncounterUi.setState({ groupIds: [], quickAmount: '' });
+    useEncounterUi.setState({ groupIds: [] });
     useEncounterStore.getState().select(id);
   }
 }

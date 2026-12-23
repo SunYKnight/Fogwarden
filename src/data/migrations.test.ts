@@ -5,14 +5,14 @@ import {
   createEncounter,
   defaultGraphicsSettings,
   defaultPackSettings,
-  defaultPlayerLinks,
   defaultRemoteSettings,
   defaultSettings,
   encounterSchema,
   noPlayerFeatures,
   PARTY_VIEW,
   playerPendingSchema,
-  settingsSchema,
+  playerSheetSchema,
+  settingsFileSchema,
   SETTINGS_SCHEMA_VERSION,
 } from '@/core/model';
 import { createPc } from '@/state/encounterActions';
@@ -31,9 +31,9 @@ const V1_SETTINGS = {
 
 describe('settings migration', () => {
   it('upgrades v1 settings to the current schema with first steps not done', () => {
-    const migrated = settingsSchema.parse(migrate('settings', V1_SETTINGS));
+    const migrated = settingsFileSchema.parse(migrate('settings', V1_SETTINGS));
     expect(migrated).toEqual({
-      ...defaultSettings(),
+      ...settingsFileSchema.parse(defaultSettings()),
       playerWindow: { monitorName: 'DISPLAY2', fullscreen: false, view: PARTY_VIEW },
       diagonalRule: '5-10-5',
       lan: { port: 8000 },
@@ -44,7 +44,7 @@ describe('settings migration', () => {
   it('keeps the last encounter of v2 settings and adds the first steps progress', () => {
     const lastEncounter = { campaignId: 'c1', encounterId: 'e1' };
     const { onboarding: _unused, ...v3 } = defaultSettings();
-    const migrated = settingsSchema.parse(migrate('settings', { ...v3, version: 2, lastEncounter }));
+    const migrated = settingsFileSchema.parse(migrate('settings', { ...v3, version: 2, lastEncounter }));
     expect(migrated.lastEncounter).toEqual(lastEncounter);
     expect(migrated.onboarding).toEqual(defaultSettings().onboarding);
     expect(migrated.onboarding.dismissed).toBe(false);
@@ -69,8 +69,9 @@ describe('settings migration', () => {
 
   it('adds empty relay settings to v4 settings and keeps the rest', () => {
     const { remote: _unused, ...v4 } = { ...defaultSettings(), tokenStandees: false, lan: { port: 9000 } };
-    const migrated = settingsSchema.parse(migrate('settings', { ...v4, version: 4 }));
-    expect(migrated.remote).toEqual(defaultRemoteSettings());
+    const migrated = settingsFileSchema.parse(migrate('settings', { ...v4, version: 4 }));
+    const { dmKey: _dmKey, ...rest } = defaultRemoteSettings();
+    expect(migrated.remote).toEqual(rest);
     expect(migrated.remote.url).toBe('');
     expect(migrated.tokenStandees).toBe(false);
     expect(migrated.lan.port).toBe(9000);
@@ -79,14 +80,14 @@ describe('settings migration', () => {
   it('adds the party view and unset player links to v5 settings', () => {
     const { playerLinks: _unused, ...v5 } = defaultSettings();
     const playerWindow = { monitorName: 'DISPLAY2', fullscreen: false };
-    const migrated = settingsSchema.parse(migrate('settings', { ...v5, version: 5, playerWindow }));
+    const migrated = settingsFileSchema.parse(migrate('settings', { ...v5, version: 5, playerWindow }));
     expect(migrated.playerWindow).toEqual({ ...playerWindow, view: PARTY_VIEW });
-    expect(migrated.playerLinks).toEqual(defaultPlayerLinks());
+    expect(migrated.playerLinks).toEqual({ rotations: {} });
   });
 
   it('enables every content pack in v6 settings and keeps the rest', () => {
     const { packs: _unused, ...v6 } = { ...defaultSettings(), diagonalRule: '5-10-5' as const };
-    const migrated = settingsSchema.parse(migrate('settings', { ...v6, version: 6 }));
+    const migrated = settingsFileSchema.parse(migrate('settings', { ...v6, version: 6 }));
     expect(migrated.packs).toEqual(defaultPackSettings());
     expect(migrated.diagonalRule).toBe('5-10-5');
   });
@@ -99,19 +100,19 @@ describe('settings migration', () => {
       dismissed: true,
       done: { dataFolder: true, mapFromImage: false, sampleEncounter: true },
     });
-    expect(settingsSchema.parse(migrated).version).toBe(SETTINGS_SCHEMA_VERSION);
+    expect(settingsFileSchema.parse(migrated).version).toBe(SETTINGS_SCHEMA_VERSION);
   });
 
   it('adds the default graphics quality to v10 settings and keeps the rest', () => {
     const { graphics: _unused, ...v10 } = { ...defaultSettings(), tokenStandees: false };
-    const migrated = settingsSchema.parse(migrate('settings', { ...v10, version: 10 }));
+    const migrated = settingsFileSchema.parse(migrate('settings', { ...v10, version: 10 }));
     expect(migrated.graphics).toEqual(defaultGraphicsSettings());
     expect(migrated.tokenStandees).toBe(false);
   });
 
   it('shows every kind and hides name duplicates in v11 settings, keeping order and disabled packs', () => {
     const v11 = { ...defaultSettings(), version: 11, packs: { order: ['mm', 'srd'], disabled: ['srd'] } };
-    const migrated = settingsSchema.parse(migrate('settings', v11));
+    const migrated = settingsFileSchema.parse(migrate('settings', v11));
     expect(migrated.packs).toEqual({ order: ['mm', 'srd'], disabled: ['srd'], hiddenKinds: {}, hideDuplicates: true });
   });
 
@@ -121,7 +122,7 @@ describe('settings migration', () => {
       version: 12,
       graphics: { shadowedLights: 0, resolutionScale: 0.5, propShadows: false },
     };
-    const migrated = settingsSchema.parse(migrate('settings', v12));
+    const migrated = settingsFileSchema.parse(migrate('settings', v12));
     expect(migrated.graphics).toEqual({
       shadowedLights: 0,
       resolutionScale: 0.5,
@@ -135,7 +136,7 @@ describe('settings migration', () => {
 
   it('adds the DM link, turned off, to v13 settings and keeps the rest', () => {
     const { dmRemote: _unused, ...v13 } = { ...defaultSettings(), tokenStandees: false };
-    const migrated = settingsSchema.parse(migrate('settings', { ...v13, version: 13 }));
+    const migrated = settingsFileSchema.parse(migrate('settings', { ...v13, version: 13 }));
     expect(migrated.dmRemote).toEqual({ enabled: false, rotation: 0 });
     expect(migrated.tokenStandees).toBe(false);
   });
@@ -185,7 +186,7 @@ describe('encounter migration', () => {
       version: 5,
     };
     const migrated = encounterSchema.parse(migrate('encounter', v5));
-    expect(migrated.version).toBe(9);
+    expect(migrated.version).toBe(10);
     expect(migrated.playersMoveTokens).toBe(false);
     expect(migrated.turnStart).toBeNull();
   });
@@ -221,7 +222,7 @@ describe('encounter migration', () => {
         level: null,
         effects: [],
         concentrating: false,
-        deathSaves: { successes: 0, failures: 0 },
+        deathSaves: { successes: 0, failures: 0, stable: false },
         resources: { legendaryUsed: 0, recharging: [], slotsUsed: {}, dailyUsed: {} },
         light: null,
       },
@@ -242,13 +243,29 @@ describe('atmosphere migrations', () => {
     expect(migrated.regions).toEqual([{ ...region, sound: null }]);
   });
 
+  it('keeps trees and bushes on v3 maps from hiding or blocking anything', () => {
+    const prop = (name: string, file: string) => ({
+      name,
+      asset: { area: 'data', path: `library/maps/m/assets/${file}` },
+      occludesSight: true,
+      blocksMovement: true,
+    });
+    const props = [prop('OakTree_01', 'a.glb'), prop('Cover', 'bushes.glb'), prop('Statue', 'statue.glb')];
+    const migrated = migrate('map', { schema: 'map', version: 3, props }, 4);
+    expect(migrated.props).toEqual([
+      { ...props[0], occludesSight: false, blocksMovement: false },
+      { ...props[1], occludesSight: false, blocksMovement: false },
+      props[2],
+    ]);
+  });
+
   it('names the field a malformed v2 map lacks', () => {
     expect(() => migrate('map', { schema: 'map', version: 2 }, 3)).toThrow(/regions/);
   });
 
   it('adds default volumes to v7 settings', () => {
     const { audio: _unused, ...v7 } = defaultSettings();
-    const migrated = settingsSchema.parse(migrate('settings', { ...v7, version: 7 }));
+    const migrated = settingsFileSchema.parse(migrate('settings', { ...v7, version: 7 }));
     expect(migrated.audio).toEqual(defaultSettings().audio);
   });
 });
@@ -256,7 +273,7 @@ describe('atmosphere migrations', () => {
 describe('update settings migration', () => {
   it('turns the automatic release check on for v8 settings', () => {
     const { updates: _unused, ...v8 } = defaultSettings();
-    const migrated = settingsSchema.parse(migrate('settings', { ...v8, version: 8 }));
+    const migrated = settingsFileSchema.parse(migrate('settings', { ...v8, version: 8 }));
     expect(migrated.updates).toEqual({ autoCheck: true, lastCheck: null });
   });
 });
@@ -322,5 +339,31 @@ describe('player pending migration', () => {
       migrate('player-pending', { schema: 'player-pending', version: 1, edits }),
     );
     expect(migrated).toEqual({ schema: 'player-pending', version: 2, edits });
+  });
+});
+
+describe('stable characters', () => {
+  const stable = { successes: 0, failures: 0, stable: true };
+
+  it('turn the three successes of v9 encounters into a state of its own; the dead stay dead', () => {
+    const combatants = [
+      { id: 'a', deathSaves: { successes: 3, failures: 2 } },
+      { id: 'b', deathSaves: { successes: 1, failures: 2 } },
+      { id: 'c', deathSaves: { successes: 3, failures: 3 } },
+    ];
+    const migrated = migrate('encounter', { schema: 'encounter', version: 9, combatants }, 10);
+    expect(migrated.combatants).toEqual([
+      { id: 'a', deathSaves: stable },
+      { id: 'b', deathSaves: { successes: 1, failures: 2, stable: false } },
+      { id: 'c', deathSaves: { successes: 3, failures: 3, stable: false } },
+    ]);
+  });
+
+  it('carry over in v1 player sheets, which may have no session', () => {
+    const session = { hp: 0, tempHp: 0, slotsUsed: {}, deathSaves: { successes: 3, failures: 1 } };
+    const v1 = { schema: 'player-sheet', version: 1, hitDiceUsed: 1, inventory: {}, currency: {} };
+    expect(playerSheetSchema.parse(migrate('player-sheet', { ...v1, session })).session?.deathSaves).toEqual(stable);
+    expect(playerSheetSchema.parse(migrate('player-sheet', { ...v1, session: null })).session).toBeNull();
+    expect(playerSheetSchema.parse(migrate('player-sheet', v1)).session).toBeNull();
   });
 });

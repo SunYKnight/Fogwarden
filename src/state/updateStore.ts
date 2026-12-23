@@ -4,8 +4,8 @@ import { create } from 'zustand';
 import { errorMessage } from '@/core/errors';
 import { autoCheckDecision } from '@/core/updates';
 import { useAppStore } from './appStore';
-import { flushEncounter, flushMap } from './autosave';
 import { useEncounterStore } from './encounterStore';
+import { flushPendingWrites } from './pendingWrites';
 
 export type UpdateStatus =
   | { kind: 'idle' }
@@ -57,10 +57,11 @@ export const useUpdateStore = create<UpdateState>((set) => ({
     set({ status: { kind: 'installing', percent: null } });
     let total = 0;
     let received = 0;
+    let installed = false;
     try {
-      // The installer ends this process; nothing unsaved may be left behind.
-      await Promise.all([flushMap(), flushEncounter()]);
-      await update.downloadAndInstall((event) => {
+      // What cannot be saved now stops the update before a long download.
+      await flushPendingWrites();
+      await update.download((event) => {
         switch (event.event) {
           case 'Started':
             total = event.data.contentLength ?? 0;
@@ -73,9 +74,16 @@ export const useUpdateStore = create<UpdateState>((set) => ({
             break;
         }
       });
+      // The DM may go on working meanwhile. On Windows the installer ends
+      // this process, elsewhere the restart does.
+      await flushPendingWrites();
+      await update.install();
+      installed = true;
+      await flushPendingWrites();
       await relaunch();
     } catch (error) {
-      set({ status: { kind: 'failed', message: `Update not installed: ${errorMessage(error)}` } });
+      const what = installed ? 'Update installed, but the app could not restart' : 'Update not installed';
+      set({ status: { kind: 'failed', message: `${what}: ${errorMessage(error)}` } });
     }
   },
 }));

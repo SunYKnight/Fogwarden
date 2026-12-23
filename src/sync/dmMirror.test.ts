@@ -11,6 +11,9 @@ import type * as Calls from './dmCalls';
 import type * as Mirror from './dmMirror';
 import type { useLinkServersStore } from './linkCards';
 import type * as PlayerData from './playerData';
+import { MIRROR_PROTOCOL_VERSION } from './mirrorProtocol';
+import type { useHandoutStore } from './handoutStore';
+import type { usePlayerViewStore } from './playerViewStore';
 import type { useViewLinksStore } from './views';
 
 /** One side's own module instances: the desktop app and the remote DM run in separate windows. */
@@ -24,24 +27,29 @@ interface World {
   servers: typeof useLinkServersStore;
   playerData: typeof PlayerData;
   calls: typeof Calls;
+  handout: typeof useHandoutStore;
+  playerView: typeof usePlayerViewStore;
 }
 
 // Dynamic imports after a module reset give each side its own stores; a
 // static import would share one set between both.
 async function loadWorld(): Promise<World> {
   vi.resetModules();
-  const [mirror, store, app, autosave, fogView, repository, views, linkCards, playerData, calls] = await Promise.all([
-    import('./dmMirror'),
-    import('@/state/encounterStore'),
-    import('@/state/appStore'),
-    import('@/state/autosave'),
-    import('@/render/fog/fogViewStore'),
-    import('@/data/repository'),
-    import('./views'),
-    import('./linkCards'),
-    import('./playerData'),
-    import('./dmCalls'),
-  ]);
+  const [mirror, store, app, autosave, fogView, repository, views, linkCards, playerData, calls, handout, playerView] =
+    await Promise.all([
+      import('./dmMirror'),
+      import('@/state/encounterStore'),
+      import('@/state/appStore'),
+      import('@/state/autosave'),
+      import('@/render/fog/fogViewStore'),
+      import('@/data/repository'),
+      import('./views'),
+      import('./linkCards'),
+      import('./playerData'),
+      import('./dmCalls'),
+      import('./handoutStore'),
+      import('./playerViewStore'),
+    ]);
   const storage = new MemoryStorage();
   app.useAppStore.setState({ repository: new repository.Repository(storage), settings: defaultSettings() });
   return {
@@ -54,6 +62,8 @@ async function loadWorld(): Promise<World> {
     servers: linkCards.useLinkServersStore,
     playerData,
     calls,
+    handout: handout.useHandoutStore,
+    playerView: playerView.usePlayerViewStore,
   };
 }
 
@@ -86,6 +96,14 @@ class TestChannel implements Mirror.MirrorChannel {
     }
   }
 
+  disconnect(): void {
+    this.open = false;
+    this.outbox.length = 0;
+    for (const handler of this.connection) {
+      handler(false);
+    }
+  }
+
   receive(text: string): void {
     for (const handler of this.handlers) {
       handler(text);
@@ -113,30 +131,43 @@ function fight(): Encounter {
   return encounter;
 }
 
-/** The desktop app with an encounter open and a remote DM connected to it, both caught up. */
-async function connected() {
+/** The desktop app with an encounter open and `count` remote DMs connected to it, all caught up. */
+async function connectedTo(count: number) {
   const desktop = await loadWorld();
-  const laptop = await loadWorld();
   desktop.store.getState().open(fight(), null);
   const desktopEnd = new TestChannel();
-  const laptopEnd = new TestChannel();
   stops.push(desktop.mirror.startDmMirrorPublisher(desktopEnd, { changeMap: vi.fn() }));
-  stops.push(laptop.mirror.startDmMirrorClient(laptopEnd));
+  const remotes: { world: World; end: TestChannel }[] = [];
+  for (let i = 0; i < count; i++) {
+    const world = await loadWorld();
+    const end = new TestChannel();
+    stops.push(world.mirror.startDmMirrorClient(end));
+    remotes.push({ world, end });
+  }
   // Everything the desktop sent, to check what never leaves it.
   const delivered: string[] = [];
   const settle = () => {
-    while (desktopEnd.outbox.length + laptopEnd.outbox.length > 0) {
+    while (desktopEnd.outbox.length + remotes.reduce((sum, r) => sum + r.end.outbox.length, 0) > 0) {
       for (const text of desktopEnd.outbox.splice(0)) {
         delivered.push(text);
-        laptopEnd.receive(text);
+        for (const { end } of remotes) end.receive(text);
       }
-      for (const text of laptopEnd.outbox.splice(0)) desktopEnd.receive(text);
+      for (const { end } of remotes) {
+        for (const text of end.outbox.splice(0)) desktopEnd.receive(text);
+      }
     }
   };
   desktopEnd.connect();
-  laptopEnd.connect();
+  for (const { end } of remotes) end.connect();
   settle();
-  return { desktop, laptop, settle, delivered };
+  return { desktop, desktopEnd, remotes, settle, delivered };
+}
+
+/** The desktop app with one remote DM. */
+async function connected() {
+  const { desktop, desktopEnd, remotes, settle, delivered } = await connectedTo(1);
+  const { world: laptop, end: laptopEnd } = remotes[0]!;
+  return { desktop, laptop, desktopEnd, laptopEnd, settle, delivered };
 }
 
 const encounterOf = (world: World) => world.store.getState().encounter!;
@@ -179,6 +210,100 @@ describe('remote DM mirror', () => {
     expect(encounterOf(desktop)).toMatchObject({ round: 2, combatants: [{ name: 'Thorin' }] });
     expect(encounterOf(laptop)).toEqual(encounterOf(desktop));
     expect(laptop.app.getState().notices.map((n) => n.kind)).toEqual(['info']);
+  });
+
+  it('never applies an update made on top of a refused one', async () => {
+    const { desktop, laptop, settle } = await connected();
+    const [second, third] = [fight().combatants[0]!, fight().combatants[0]!];
+    desktop.store.getState().update((d) => void d.combatants.push(second, third), 'Add two');
+    settle();
+    const messages = () => laptop.app.getState().notices.map((n) => n.message);
+    laptop.store.getState().update((d) => void d.combatants.reverse(), 'Reorder');
+    // Two changes on the desktop meanwhile, so its count reaches the third's.
+    laptop.store.getState().update((d) => void (d.combatants[0]!.hp.current = 20), 'Damage');
+    laptop.store.getState().update((d) => void (d.combatants[0]!.hp.current = 10), 'Damage');
+    desktop.store.getState().update((d) => void (d.round = 1), 'Move');
+    desktop.store.getState().update((d) => void (d.round = 2), 'Move');
+    settle();
+    expect(encounterOf(desktop).combatants.map((c) => c.hp.current)).toEqual([30, 30, 30]);
+    expect(encounterOf(laptop)).toEqual(encounterOf(desktop));
+    expect(messages()).toEqual(['The encounter changed on the desktop first; your last 3 changes were undone']);
+
+    laptop.store.getState().update((d) => void (d.combatants[0]!.hp.current = 5), 'Damage');
+    settle();
+    expect(encounterOf(desktop).combatants[0]!.hp.current).toBe(5);
+  });
+
+  it('keeps a chat line on its way when another change is refused', async () => {
+    const { desktop, laptop, settle } = await connected();
+    laptop.store.getState().update((d) => void (d.round = 5), 'Round');
+    laptop.store.getState().update((d) => appendChat(d, chatLine(null, DM_NAME, 'all', 'say', 'Hello')));
+    desktop.store.getState().update((d) => void (d.round = 2), 'Next round');
+    settle();
+    expect(encounterOf(desktop).chat.map((line) => line.text)).toEqual(['Hello']);
+    expect(encounterOf(laptop)).toEqual(encounterOf(desktop));
+  });
+
+  it('refuses changes while disconnected instead of showing them', async () => {
+    const { desktop, laptop, laptopEnd, settle } = await connected();
+    laptopEnd.disconnect();
+    laptop.store.getState().update((d) => void (d.combatants[0]!.hp.current = 1), 'Damage');
+    laptop.store.getState().update((d) => void (d.round = 9), 'Next round');
+    laptop.store.getState().undo();
+    expect(encounterOf(laptop)).toEqual(encounterOf(desktop));
+    laptop.playerView.setState({ showTurnOrder: false });
+    expect(laptop.playerView.getState().showTurnOrder).toBe(true);
+    const message = 'Nothing was changed: not connected to the desktop app';
+    expect(laptop.app.getState().notices.map((n) => n.message)).toEqual([message]);
+    laptopEnd.connect();
+    settle();
+    laptop.store.getState().update((d) => void (d.round = 3), 'Next round');
+    settle();
+    expect(encounterOf(desktop)).toMatchObject({ round: 3, combatants: [{ hp: { current: 30 } }] });
+  });
+
+  it('says when a change was on its way as the connection broke', async () => {
+    const { desktop, laptop, laptopEnd, settle } = await connected();
+    laptop.store.getState().update((d) => void (d.round = 9), 'Next round');
+    laptopEnd.disconnect();
+    laptopEnd.connect();
+    settle();
+    expect(encounterOf(laptop)).toEqual(encounterOf(desktop));
+    expect(laptop.app.getState().notices.map((n) => n.message)).toEqual([
+      'The connection broke before the desktop confirmed your last change; check the encounter',
+    ]);
+  });
+
+  it('keeps crossing changes of different session fields and shows every remote DM each change', async () => {
+    const { desktop, remotes, settle } = await connectedTo(2);
+    const [laptop, tablet] = remotes.map((r) => r.world);
+    const handout = { id: 'h1', name: 'Letter', kind: 'text' as const, asset: null, text: 'Dear Thorin' };
+    laptop!.handout.setState({ shown: { handout, audience: null } });
+    desktop.playerView.setState({ showTurnOrder: false });
+    settle();
+    for (const world of [desktop, laptop!, tablet!]) {
+      expect(world.handout.getState().shown?.handout.id).toBe('h1');
+      expect(world.playerView.getState().showTurnOrder).toBe(false);
+    }
+    // Both change the same field: everyone ends with the same value.
+    laptop!.handout.setState({ shown: null });
+    tablet!.handout.setState({ shown: { handout: { ...handout, id: 'h2' }, audience: null } });
+    settle();
+    const ids = [desktop, laptop!, tablet!].map((world) => world.handout.getState().shown?.handout.id);
+    expect(new Set(ids).size).toBe(1);
+  });
+
+  it('tells a page of another version to reload and takes nothing from it', async () => {
+    const { desktop, laptop, desktopEnd, laptopEnd } = await connected();
+    const old = JSON.stringify({ type: 'undo', protocol: MIRROR_PROTOCOL_VERSION - 1 });
+    desktopEnd.receive(old);
+    expect(JSON.parse(desktopEnd.outbox.at(-1)!)).toEqual({ type: 'version', protocol: MIRROR_PROTOCOL_VERSION });
+
+    laptopEnd.receive(JSON.stringify({ type: 'version', protocol: MIRROR_PROTOCOL_VERSION + 1 }));
+    expect(laptop.mirror.useRemoteDmStore.getState()).toMatchObject({ outdated: true, synced: false });
+    laptop.store.getState().update((d) => void (d.round = 9), 'Next round');
+    expect(encounterOf(laptop)).toEqual(encounterOf(desktop));
+    expect(laptop.app.getState().notices.at(-1)?.message).toContain('reload this page');
   });
 
   it('applies log, chat and fog changes even after a desktop change, appending log lines', async () => {
@@ -322,7 +447,7 @@ describe('remote DM mirror', () => {
     expect(socket.url).toBe(`ws://desktop:7717/ws?token=${token}`);
     socket.readyState = FakeSocket.OPEN;
     socket.onopen!();
-    expect(JSON.parse(socket.sent[0]!)).toEqual({ type: 'hello', mapKey: null });
+    expect(JSON.parse(socket.sent[0]!)).toMatchObject({ type: 'hello', mapKey: null });
     const encounter = fight();
     const frames = [
       { type: 'map', mapKey: 'k:1', map: null },
@@ -331,6 +456,7 @@ describe('remote DM mirror', () => {
         encounter,
         revision: 4,
         base: 2,
+        epoch: 7,
         canUndo: true,
         canRedo: false,
         mapKey: 'k:1',
@@ -338,13 +464,18 @@ describe('remote DM mirror', () => {
       },
     ];
     for (const frame of frames) {
-      socket.onmessage!({ data: JSON.stringify(frame) });
+      socket.onmessage!({ data: JSON.stringify({ ...frame, protocol: MIRROR_PROTOCOL_VERSION }) });
     }
     expect(encounterOf(laptop)).toEqual(encounter);
     expect(laptop.mirror.useRemoteDmStore.getState()).toMatchObject({ connected: true, synced: true });
 
     laptop.store.getState().update((d) => void (d.round = 3), 'Next round');
-    expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ type: 'update', encounterId: encounter.id, base: 2 });
+    expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({
+      type: 'update',
+      encounterId: encounter.id,
+      base: 2,
+      epoch: 7,
+    });
     await laptop.autosave.flushEncounter();
     await stopAutosave();
     expect(fetch).not.toHaveBeenCalled();

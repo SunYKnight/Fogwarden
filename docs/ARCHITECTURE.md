@@ -38,7 +38,7 @@ between modules.
 - Factories: `src/core/model/factories.ts` (`createMap`, `createCreature`, `createEncounter`, ...).
 - `Repository` (`src/data/repository.ts`): `list(kind)`, `load(kind, ref)`, `save(kind, doc, pack?)` (My content
   unless an imported pack is named; stamps `updatedAt`), `store*` (write as given; migration), `remove` (My content),
-  `duplicateMap`, `importMapAsset`, `importCreaturePicture`, `storeCreaturePictures`, campaigns/encounters,
+  `duplicateMap`, `importMapAsset`, `importMapModel`, `importCreaturePicture`, `storeCreaturePictures`, campaigns/encounters,
   settings. Library documents come from content packs (see "Content packs" below). File formats: see "Data
   formats" below.
 - New document ids: factories give a ULID placeholder; every create path (new, duplicate, import, first save of a
@@ -54,8 +54,9 @@ between modules.
   `readBytes` (Rust `storage_read_bytes`, raw IPC response) reads PNG blobs.
 - Desktop storage and history commands are `#[tauri::command(async)]`, so file work never blocks the windows. A data
   write goes to a unique temp file (`<name>.<pid>-<n>.tmp`), `sync_all`, then the rename, so a power loss leaves the
-  old or the new file, never an empty one. `storage_set_data_root` refuses relative paths; `storage_copy_data_root`
-  copies `history/` with `history::copy_history` (objects once, dated files hard-linked). A `bootstrap.json` naming a
+  old or the new file, never an empty one. `storage_set_data_root` and `storage_copy_data_root` take
+  picked folders (or one left this session) that do not contain the secrets file; the copy copies
+  `history/` with `history::copy_history` (objects once, dated files hard-linked). A `bootstrap.json` naming a
   missing folder, or one that does not parse, makes that session use the app data folder with a native warning
   dialog; the file stays, so the next start tries the chosen folder again.
 - Command permissions: `src-tauri/build.rs` lists every app command in `AppManifest::commands`, so each needs an
@@ -65,17 +66,19 @@ between modules.
   and restart. The monitor number windows (`identify-*`) get no commands. A new command goes into `build.rs` and a
   capability.
 - Version history (`src-tauri/src/history.rs`, desktop only): every data area write (`storage_write_text`/
-  `_bytes`, `_import_file`, `_copy` file by file, all atomic) and `storage_remove` first calls `history::keep`:
+  `_bytes`, `_import_file`, `_copy` file by file, all atomic) first calls `history::keep`:
   unless `history/<YYYY-MM-DD>/<path>` (local date) exists or the new bytes equal the old ones, the current file's
   content goes once into `history/.objects/<sha256>` and the dated path becomes a hard link to it (a copy where the
-  file system has no hard links). Writes, removes and copies into `history/` are refused; `storage_list` of the data
-  root leaves it out. Commands `history_list` (`{folders: [{name, files: [{path, bytes}]}], bytes}`, oldest first,
+  file system has no hard links). `storage_remove` keeps the files in a folder of its own,
+  `history/<YYYY-MM-DD> <HH-MM-SS> before removal/`, as the day's folder may hold an earlier version already.
+  Writes, removes and copies into `history/` are refused; `storage_list` of the data root leaves it out. Commands `history_list` (`{folders: [{name, files: [{path, bytes}]}], bytes}`, oldest first,
   size counting each file identity once via volume + file index / device + inode), `history_prune` (`appStore.init`
   on every start and root switch: folders older than 30 days, then the oldest before today while above 2 GiB, then
   objects no folder links to), `history_clean(olderThanDays)`, `history_restore(files: [{folder, path}])` (keeps the
   replaced file like a write and in `history/<YYYY-MM-DD> <HH-MM-SS> before restore/`, so restores are undoable even
   after earlier changes that day), `history_open_folder`. `src/data/history.ts`: `documentOf(path)` maps a data path
-  to its document (kind, id, own file; a map's pictures and terrain belong to the map), `historyDocuments(folder)`,
+  to its document (kind, id, own file; a map's pictures and terrain belong to the map; rules built from
+  `KIND_LAYOUTS` and the file name constants of `repository.ts` and `campaignFiles.ts`), `historyDocuments(folder)`,
   `restorePlan(listing, folder, key)` (per file of the document the version of the first folder from `folder` on,
   i.e. the document as it was before that folder's changes), `historyDocumentName`. UI: `HistorySection`
   (Settings > Data). `BrowserStorage` keeps no history.
@@ -85,8 +88,12 @@ between modules.
   combatant token > creature token > creature image; `creaturePortrait` (compendium) prefers the image.
   `combatantToken`/`useCombatantToken` (`libraryStore.ts`) resolve live, so new pictures reach running encounters.
   Desktop-only file access outside the roots: `listFolder(path)`, `importFile(path, to)`, `readFileText(path)`,
-  `readFileBytes(path)` (`tauriStorage.ts`, Rust `storage_list_folder`/`_import_file`/`_read_file_text`/
-  `_read_file_bytes`; absolute paths the user picked, files or folders only).
+  `readFileBytes(path)`, `isFile(path)` (`tauriStorage.ts`, Rust `storage_list_folder`/`_import_file`/
+  `_read_file_text`/`_read_file_bytes`/`_is_file`). `Grants` (`src-tauri/src/grants.rs`) refuses every path but what
+  a native dialog returned (or the user dropped) this session and anything below it, folders kept with
+  `rememberFolder(path)` (`remembered-folders.json` beside the secrets; the Dungeon Alchemist model folder),
+  `Documents/5e Character Builder`, and the exact names of Steam's `libraryfolders.vdf` and Dungeon Alchemist's two
+  database files. It hears of picks from the asset scope, which the dialog plugin extends in Rust.
 - Assets are `AssetRef {area, path}`; display them with `repository.storage.assetUrl(ref)` or `<AssetImage>`.
 - PNG: `src/core/png.ts` (`encodePng`/`decodePng`/`readPngSize`, dependency-free, `CompressionStream` deflate,
   every color type and bit depth, Adam7), `src/core/terrain/heightmap.ts`, `src/core/vision/fogMask.ts`.
@@ -108,7 +115,8 @@ Packs (`content/packs/<id>/`, `<data root>/packs/<id>/`) use the same folders as
     markers/<id>.json                  area template
     maps/<id>/map.json                 map without heights
     maps/<id>/terrain.png              16-bit grayscale heightmap
-    maps/<id>/assets/                  battlemap image, .glb/.gltf props and their files
+    maps/<id>/assets/                  battlemap image, textures, sounds
+    maps/<id>/assets/models/<model>/   one .glb/.gltf prop model with its files
     dungeon-alchemist-objects.json     model per Dungeon Alchemist object kind
     dungeon-alchemist-models/<model>/  models picked for those kinds, with their files
     tables/<id>.txt                    random table (one entry per line)
@@ -146,7 +154,8 @@ Packs (`content/packs/<id>/`, `<data root>/packs/<id>/`) use the same folders as
   `{schema: "sounds", version: 1, moods: [{id, name, tracks: [file]}], effects: [{id, name, file, volume}]}`;
   files are relative to that `sounds/` folder. Moods with the same id join their tracks across packs; the default
   moods (exploration, tavern, combat, boss) always exist. Sound region loops and video battlemaps are files in
-  the map's `assets/` folder. Architecture: "Sound and atmosphere" below.
+  the map's `assets/` folder. A folder whose file cannot be read is reported and left out.
+  Architecture: "Sound and atmosphere" below.
 - File names are ids: renaming `goblin-boss.txt` renames the creature's id (encounters and overrides refer to ids).
 - **Creature** (`src/core/import/creatureFile.ts`: `formatCreatureFile`, `parseCreatureFile`, `formatStatBlock`):
   an optional header between `---` lines, then the stat block in the layout `parseStatBlock` reads. Header lines
@@ -193,22 +202,25 @@ pp}, personality: {traits, ideals, bonds, flaws}, appearance: {age, height, weig
 - **Area template** (`library/markers/<id>.json`): `{schema: "marker", version, id, name, createdAt, updatedAt,
 shape, sizeFt, widthFt, heightFt, color, opacity, notes, save?}`; the optional `save` is `{ability, dc, damage,
 damageType, halfOnSuccess}` (`damage` a dice formula rolled once for all targets) and is copied into placed markers.
-- **Map** (`map.json`, schema `map` v3): the map document with `terrain.heightmap` instead of the heights:
+- **Map** (`map.json`, schema `map` v4): the map document with `terrain.heightmap` instead of the heights:
   `"heightmap": { "file": "terrain.png", "baseFt": -3, "feetPerUnit": 0.0078125 }`. Pixel value `v` (0..65535) of
-  `terrain.png` is the height `baseFt + v * feetPerUnit` feet; the image has `squaresX * samplesPerSquare + 1`
+  `terrain.png` is the height `baseFt + v * feetPerUnit` feet. `heightmap.pending?` is the base64 PNG while a save has
+  yet to write it to `terrain.png`, and then counts instead: `storeMap` replaces heights by writing `map.json` with
+  it (the commit), `terrain.png`, then `map.json` without it. The image has `squaresX * samplesPerSquare + 1`
   columns (east) and `squaresY * samplesPerSquare + 1` rows (south), north-west corner first. `feetPerUnit` is the
   coarsest power of two the heights lie on, at most 2^-16 ft for small ranges, so saving moves a height by at most
   half a step (whole and half feet stay exact) and a reloaded map saves the same image again. 8-bit and RGB edits load
-  too (8-bit value × 257, first channel).
+  too (8-bit value × 257, first channel). v3 → v4 turns `occludesSight` and `blocksMovement` off for plants
+  (`isPlant`).
 - **Campaign** (`campaign.json`, schema `campaign` v4): `{schema, version, id, name, createdAt, updatedAt,
 party: [{id, creature: DocRef, player}], playerFeatures: {uploads, sheets, chat, sharedRolls, playerNotes,
 sheetEdits}}`; notes in `notes.md` (missing file = no notes). `sheetEdits` is `off`, `auto` or `approve`, the others
   are booleans. Party members are library creatures (kind player) referenced by `DocRef` plus the player's name;
   v2 → v3 adds `party: []`, v3 → v4 `playerFeatures` with everything off.
 - **Player files** (`campaigns/<id>/players/<view>/`, `<view>` the party member id): `notes.md` (the player's
-  notes, missing file = none), `sheet.json` (schema `player-sheet` v1, `playerSheetSchema`: `{schema, version,
+  notes, missing file = none), `sheet.json` (schema `player-sheet` v2, `playerSheetSchema`: `{schema, version,
 hitDiceUsed, inventory: {<index>: {name, quantity, equipped}}, currency: {cp?, …}, session: {hp, tempHp,
-slotsUsed: {<level>: n}, deathSaves: {successes, failures}} | null}`; missing file = `emptyPlayerSheet()`, missing
+slotsUsed: {<level>: n}, deathSaves: {successes, failures, stable}} | null}`; missing file = `emptyPlayerSheet()`, missing
   `session` = null) and `pending.json` (schema `player-pending` v1, `playerPendingSchema`: `{schema, version,
 edits: [{id, edit, text, before}]}`, the edits waiting for the DM, oldest first, `edit` a `sheetEditSchema` value;
   missing file = none). Inventory keys are indexes into the character sheet's `inventory`; an entry applies only
@@ -239,23 +251,33 @@ title, notes}]}`; months and days count from 1, days have 24 hours, years are th
   the campaign files.
 - **Portraits** (`portraits/` in My content or a pack): PNG, JPEG or WebP files offered by the picture library
   (`repository.listPortraits()`); picking one for a creature copies it to the creature's picture name on save.
-- **Encounter** (`encounter.json`, schema `encounter` v8): combatants, markers, door states, log, `chat` (v8, see
+- **Encounter** (`encounter.json`, schema `encounter` v10): combatants, markers, door states, log, `chat` (v8, see
   Player devices), notes, `turnStart` (where the current combatant began its turn; v7),
   `playersMoveTokens` (players may drag their own token) and `fog.cellsPerSquare`. Since v5 every combatant has
   `level` (player characters, else null), `effects` (`{id, name, condition, expires: {round, turnOf, at:
-"start"|"end"} | null}`), `concentrating`, `deathSaves` (`{successes, failures}`), `resources` (spent ones:
+"start"|"end"} | null}`), `concentrating`, `deathSaves` (`{successes, failures, stable}`; both counts 0 while stable), `resources` (spent ones:
   `legendaryUsed`, `recharging` names, `slotsUsed` by slot level, `dailyUsed` by name) and `light` (`{name, brightFt,
 dimFt, color}` or null); log kinds `xp`, `loot` and `death` mark End combat and deaths. Fog masks are 1-bit
   grayscale PNGs with one pixel per fog cell (`squaresX *
 cellsPerSquare` × `squaresY * cellsPerSquare`), white = set. Paint white into `fog/revealed.png` to reveal cells.
-  Masks of another size than the map's fog grid (map resized) read as empty. `partyMemberId?` names the party member
+  Masks of another size than the map's fog grid (map resized) read as empty. While the map cannot be loaded, saves
+  leave the mask files alone; in memory `fog.unread` marks an encounter loaded in that state, and
+  `refreshPlayMap` reads its fog when the map returns. `partyMemberId?` names the party member
   a combatant was spawned from; such a combatant's `id` is the member's id (`addParty(encounter, members)` in
   `encounterActions.ts`, Add combatants > Add party), so its player view, link token, `settings.playerWindow.view`
   and fog key (`fog.exploredBy`, `fog/explored/<id>.png`) are the same in every encounter of the campaign. Absent
   for everyone else; no encounter schema bump (optional field).
-- **Settings** (`settings.json`, schema `settings` v14): UI and server preferences. Secrets, keep the file private:
-  `remote.dmKey` (authenticates the app at the internet relay as DM) and `playerLinks.secret` (all player links and
-  the DM link are derived from it; changing it invalidates every link).
+- **Settings** (`settings.json`, schema `settings` v16, `settingsFileSchema`): UI and server preferences, no secrets.
+- **Secrets** (`secretsSchema`, one set per computer, unchanged by a data folder switch): `dmKey` (authenticates the
+  app at the internet relay as DM) and `linkSecret` (all player links and the DM link are derived from it; changing
+  it invalidates every link). In memory they are `Settings.remote.dmKey` and `Settings.playerLinks.secret`. They live
+  behind `Storage.secrets`: desktop `secrets.json` beside `bootstrap.json`, or in `<app id>.private/` where that
+  folder is the default data root (Windows, macOS), mode 0600 on Unix, commands `secrets_read`/`secrets_write` for
+  the DM window only; browser `localStorage`; `NodeStorage` `<data root>.secrets.json`; null for players and the
+  remote DM. `Repository.loadSettings` moves secrets out of a settings file older than v16; if the DM link was ever
+  in use it drops the link secret and leaves `secretsNotice` for `appStore.init` to show. `saveSettings` refuses
+  while the secrets cannot be read. Rust strips them from every write and restore of `settings.json`
+  (`secrets::without_secrets`). The player window uses `readSettings`, which has no secrets.
 - **Dungeon Alchemist object choices** (`library/dungeon-alchemist-objects.json`, `damObjectChoicesSchema`):
   `{schema: "dungeon-alchemist-objects", version: 1, modelFolder, gameFolder, objects: {<block id>: {name, model,
 unitFt, rotationDeg}}}`; `gameFolder` is the Dungeon Alchemist install the DM located (null finds Steam installs),
@@ -267,8 +289,9 @@ unitFt, rotationDeg}}}`; `gameFolder` is the Dungeon Alchemist install the DM lo
   folder with fog masks (combatant tokens pointing at moved pictures follow them); campaign notes → `notes.md`. Each
   document is written in the new layout, read back and compared with the old one (heights within half a heightmap
   step); only then is the old file replaced or deleted. A failing document keeps its old file and is listed as
-  "Kept in the old format: …" in the load problems; old pictures and the portrait index stay until all documents
-  converted. Maps and campaigns are checked by version on every start, so a conversion cut short before its last
+  "Kept in the old format: …" in the load problems; old pictures stay until all documents converted. An applied
+  entry leaves the portrait index at once, and one whose creature has pictures by name is dropped. Maps and
+  campaigns are checked by version on every start, so a conversion cut short before its last
   write (the old JSON) is redone.
 - **Pack migration** (`migrateToPacks`, `src/data/packMigration.ts`, after `migrateDataRoot`, only while
   `settings.json` is older than v7 or missing): asset references to shipped files (`content:creatures/…`,
@@ -354,6 +377,8 @@ area, root}`, `MY_CONTENT_SOURCE`, `packSource`, `writableSource`, `orderPacks`,
 
 - `src/core/rules`: `dice.ts` (`parseDice`, `rollDice` with seeded rng and advantage, `averageDice`),
   `abilities.ts` (modifiers, proficiency/XP by CR, `formatCr`), `distance.ts` (`gridDistanceFt`, 5-5-5 / 5-10-5),
+  `movement.ts` (`moveCostFt`: a step costs double with any footprint square on difficult terrain), `obstacles.ts`
+  (`moveObstacle`: first wall, shut opening or prop on the straight way of the footprint's centre),
   `templates.ts` (`areaCells`: squares at least half covered; `areaOutline`; 0° = east, 90° = south),
   `space.ts` (`CREATURE_SPACE_FT`, token `footprintCells`), `difficulty.ts` (DMG 2014 `partyThresholds`,
   `xpMultiplier` by monster count and party size, `encounterDifficulty`, `splitXp`), `areaEffects.ts`
@@ -513,19 +538,28 @@ rows, count`, then `count` float32 heights in tiles, rows from the south edge, 8
   what to draw. Register a layer by appending `{ id, Component }` to `SCENE_LAYERS`.
 - Graphics settings (`settings.graphics`, Settings > Graphics; player windows without settings use
   `defaultGraphicsSettings()`): `MapView` sets the Canvas `dpr` from `resolutionScale`, `gl.antialias` from
-  `antialias` (the Canvas is keyed by it, since WebGL fixes antialiasing at context creation) and, with
-  `maxFps` 30, `frameloop="demand"` plus `FrameRateCap`, which invalidates at most 30 times a second; prop changes
-  and orbit-control moves still invalidate at once. `textureSizePx` (1024/2048/4096) caps battlemap textures
+  `antialias` (the Canvas is keyed by it, since WebGL fixes antialiasing at context creation). `maxFps` limits
+  animations only (see "Frames"). `textureSizePx` (1024/2048/4096) caps battlemap textures
   (`useProjectionUniforms`), token pictures (`tokenTextureEdgePx`: half of it, at most 1024 px) and glTF textures
   (`useModel`); each cache key includes the size, so a change reloads them. `shadowMapSizePx` sizes each shadowed
   light's cube map (lights are keyed by it, as three never resizes a cube shadow map).
+- Frames: `frameloop="demand"` always. r3f requests a frame for changed elements, resizes and camera moves; code that
+  mutates three.js objects, buffers or shared uniforms (effects, texture loads) must call r3f's `invalidate()`, or the
+  picture stays old. Pictures that change with time alone call `useAnimation(active)` (`src/render/animation.tsx`:
+  weather, cloud drift, pings, video battlemaps); `AnimationFrames` in `MapView` then requests at most `maxFps` a second.
+- Shadow maps: `shadowMap.autoUpdate` is off; `ShadowWatch` (`src/render/shadowWatch.ts`) compares lights and casting
+  meshes before each frame and asks for new maps when they changed.
 - Projected material: `createProjectedMaterial(uniforms, { side, sideFromSlopeDeg, sideTint })`
   (`src/render/materials/projectedMaterial.ts`). Every surface that should show the battlemap from above uses it with
   the shared `uniforms` from the render context, so calibration, grid and fog changes apply everywhere.
-  Faces steeper than `sideFromSlopeDeg` show the tileable side material instead (`SideMaterial`).
+  Faces steeper than `sideFromSlopeDeg` show the tileable side material instead (`SideMaterial`). In player views it
+  cuts every surface away over unexplored cells except the terrain (`ground: true`), which turns black.
 - Fog: `uniforms.uFog` is a `DataTexture` (R8) covering the whole map (`uMapSizeFt`), row-major from the north-west
   corner, values `FOG_UNKNOWN`/`FOG_EXPLORED`/`FOG_VISIBLE` (`src/core/vision/fog.ts`). `FogLayer` writes it (player:
-  received fog; DM: the computed player fog). `setFogMode(uniforms, 'off' | 'dm' | 'player')`.
+  received fog; DM: the computed player fog). `useProjectionUniforms(map, 'off' | 'dm' | 'player')` sets the mode.
+  Any other material placed in the world needs `hideUnexplored(material, uniforms)`
+  (`src/render/materials/playerFog.ts`); shared ones (glTF, glass, iron) go through `useFogMaterials()`, which keeps
+  one fogged copy per material and player view and frees it with the original or the view.
 - Hit testing: set `userData.hit: HitTag` (`{kind, id}`) on an object; `MapView` reports the nearest tagged ancestor
   in `MapPointerEvent.hit`. Pointer events carry the world point as `MapPoint`.
 - Terrain meshes use three-mesh-bvh accelerated raycasting (patched in `src/render/terrain/terrainGeometry.ts`).
@@ -535,11 +569,12 @@ rows, count`, then `count` float32 heights in tiles, rows from the south edge, 8
   and filled by door/pane/bars; players see shut secret doors as wall), `RoomLayer` (floors, roofs peeled per room in
   play views while the camera or a token is inside), `RegionLayer` (draped polygons; players only see non-hidden
   hazard/note regions, discarded in unknown fog), `LightLayer` (point lights, the first `graphics.shadowedLights`
-  (default 4) cast shadows with `graphics.shadowMapSizePx` maps, carried lights
+  (default 4) lit ones cast shadows with `graphics.shadowMapSizePx` maps; `lightSlots` keeps as many point lights
+  mounted as were ever placed, dark ones without shadow passes, so switching compiles no shader; carried lights
   follow their combatant, also those combatants carry themselves via `useCarriedLights`; editor gizmos), `PropLayer`
   (glTF/GLB via `useModel`: one parse per file and texture size, images above `graphics.textureSizePx` replaced by
-  scaled `createImageBitmap` copies before upload, parses of another size freed once no prop shows them; exports
-  call `loadGltf(storage, asset, null)` for the stored textures; optional battlemap projection).
+  scaled `createImageBitmap` copies before upload, parses freed 10 s after the last prop or export let go; exports use
+  `exportModels(storage)` for the stored textures; optional battlemap projection).
   Editor `layers` toggles apply in mode `'editor'` only (`useLayerVisible`). Live door states: `useOpeningStates()`
   (`src/render/useOpeningStates.ts`). `MapLight.dimFt` is dim light beyond the bright radius (5e torch 20/20).
 - Labels in the scene: `TextLabel` (`src/render/TextLabel.tsx`), a screen-sized canvas-texture sprite. drei `<Html>`
@@ -553,6 +588,10 @@ rows, count`, then `count` float32 heights in tiles, rows from the south edge, 8
 - `wallSegments(map, terrain, { openingStates, secretAsWall })` (`src/core/geometry/walls.ts`): every wall piece with
   its blocking flags and bottom/top heights; openings split their segment. Used by structure rendering, vision and
   movement. Also `pointInPolygon`, `segmentIntersection`, `wallSegmentEnds`, `lerp2`, `distance2`.
+- `ground.ts`: `groundAt` (room floor, else terrain; vision and tokens share it), `surfaceAt` (also walkable props),
+  `movedElevation` (keeps a flyer's height above the ground). `propVolume.ts`: `propVolume(prop)`, the convex outline
+  and heights of a prop from its stored model box (`Prop.bounds`: set when placed, else measured by
+  `Repository.load`).
 - `wallPieces(map)` splits segments at openings (segment index + `t0..t1`); `wallCorners`/`wallSection`/`wallOutline`
   (`wallOutline.ts`) give mitered face points (ends meeting exactly one other wall end join like one polyline);
   `snapPoint` (`snapping.ts`: wall vertex > grid corner > square-edge midpoint); `nearestWallSegment`, `closedWallAt`,
@@ -562,11 +601,24 @@ rows, count`, then `count` float32 heights in tiles, rows from the south edge, 8
 
 - `useEditorStore` holds the open map, the live `HeightField` and history. Every change goes through
   `edit(label, recipe)` (immer patches, undoable), `replaceTerrain(label, field, recipe?)` (resize/resample), or a
-  sculpt stroke `beginTerrainStroke()` → mutate `terrain.data` + `terrainChanged()` → `endTerrainStroke(label)`.
+  sculpt stroke `beginTerrainStroke()` → mutate `terrain.data` + `terrainChanged()` → `endTerrainStroke(label)`
+  (undo and redo do nothing meanwhile).
   Autosave writes `snapshot()` about 800 ms after the last change. Edits to the same fields under one label within
   1 s join one undo step (sliders, colour pickers). Saves of one store run one after another and revisions never
-  reset, so a late save of the previous document cannot mark the next one's edits saved. The DM window's close
-  request (Tauri `onCloseRequested`) waits for the map and encounter saves; a failed save keeps the window open.
+  reset, so a late save of the previous document cannot mark the next one's edits saved. The editor's and Play's map
+  saves share one queue: Play's (`flushPlayMap`) merges its region changes by id into the stored map, and Play's copy is
+  replaced (`replaceMap`: encounter, its undo steps and explored fog stay) on leaving the editor and when a library
+  listing holds another version of it (remote DM, restore, import).
+- `src/state/pendingWrites.ts` is the registry of unsaved work: `registerPendingWrite({pending, flush, reset?})` for
+  documents and drafts, `trackWrites()` for write queues. `flushPendingWrites()` repeats until nothing is pending (a
+  draft's flush may leave its document unsaved) and rejects with the first failure. The DM window's close request
+  (Tauri `onCloseRequested`; a failure keeps the window open), the browser's `beforeunload`, the updater, restores,
+  `forgetEncounter` and the data folder switch use it; code that writes user data later or in a queue registers there.
+- Data folder switch and copy (`switchDataFolder`, `src/ui/settings/dataFolder.ts`): flush, set the encounter aside,
+  `settings: null` (no page shows, `appStore.loading` stands in), refuse data writes (`holdDataWrites`,
+  `tauriStorage.ts`), change the root, `resetPendingWrites`, a new `Repository`, then load as on a start. A failure goes
+  back to the old root and puts the encounter back with its undo steps. Writes of a remote DM go through `lan.rs` and
+  are not held.
 - Sculpt brushes are pure functions in `src/core/terrain/brushes.ts` returning the touched `SampleRect`. Before each
   `terrainChanged()` of a stroke call `markTerrainDirty(field, rect)` (`src/render/terrain/terrainDirty.ts`); the
   terrain mesh then rewrites only that region (positions, normals, BVH nodes). Unmarked version bumps (undo, load)
@@ -636,9 +688,11 @@ rows, count`, then `count` float32 heights in tiles, rows from the south edge, 8
   turn, or the start/end of a combatant's next turn) into a turn boundary; `advanceTurn` (Next turn) expires effects
   at the ending and starting turn (or once their round is over, when their combatant left), lifts conditions no
   remaining effect imposes, reminds of lair actions when initiative 20 passes (also across the round wrap) and runs
-  `startOfTurn` (legendary actions back, d6 per spent recharge ability). `settleHpChange` after every HP change:
-  damage at 0 HP fails a player character's death save, HP above 0 clears death saves, concentration ends at 0 HP,
-  else damage owes a concentration save (`concentrationDc`). `rollDeathSave`, `stabilize`, `rollConcentrationSave`,
+  `startOfTurn` (legendary actions back, d6 per spent recharge ability); `removeFromFight` does the same when the
+  combatant whose turn it is leaves. `leaveCombat` (End combat) recounts running durations for the next fight's
+  round 1. `settleHpChange` after every HP change: damage at 0 HP fails a player character's death save (two from a
+  critical hit), damage of at least the maximum beyond 0 HP kills, HP above 0 clears death saves, concentration ends
+  at 0 HP and with an incapacitating condition, else damage owes a concentration save (`concentrationDc`). `rollDeathSave`, `stabilize`, `rollConcentrationSave`,
   `rollAreaSaves`, `applyAreaDamage`, `combatXp`/`describeXp`.
 - Play page (`src/ui/encounter/EncounterPage.tsx`, shown by `PlayPage` for `settings.lastEncounter`): header with
   breadcrumb, round and undo/redo; `InitiativeStrip` (turn order, inline initiative, drag to reorder, "+ Add" →
@@ -660,7 +714,8 @@ rows, count`, then `count` float32 heights in tiles, rows from the south edge, 8
   `endCombat`. The Add combatants dialog's Player character tab lists library creatures of kind `player`
   (spawned with their `level`) and keeps the hand-typed form under "Enter by hand".
 - `TokenLayer` / `MarkerLayer` (`src/render/tokens`, `src/render/markers`): read `useEncounterStore` in `dm` mode and
-  `usePlayerStore` in `player` mode. Tokens snap to whole squares by 5e size (`snapTokenPoint`).
+  `usePlayerStore` in `player` mode. Tokens snap to whole squares by 5e size (`snapTokenPoint`, `dragTokenPoint`)
+  and stand on `surfaceAt`.
 - `TokenView`: disc with the picture in the top view; in the perspective camera a standee (side-colored base, card
   in a side/current/selected frame, height from `CREATURE_SPACE_FT` and the picture aspect, `standee.ts` crop math)
   turned around Y each frame with a module-level scratch vector. Card meshes report hits at the token base
@@ -675,15 +730,20 @@ rows, count`, then `count` float32 heights in tiles, rows from the south edge, 8
   combatants) and `typeIconTexture` (token without picture: icon in the side color plus the combatant's number).
   Ad-hoc combatants without a library creature keep initials. Players get the icon key as `PlayerCombatant.typeIcon`
   (`typeIconOf` beside `tokenOf`).
-- Sync (`src/sync/protocol.ts`, protocol 3): the DM sends `map` (filtered for players, with a `revision`),
-  `encounter` (`PlayerEncounter`), `fog` (`PlayerFog`), `camera` and `view` (the view's name, shown in the player
-  page's status corner); the player sends `hello` to request a resend and the requests of "Player devices" below.
-  `hello` may carry `mapRevision`, the map the page already has; `onResend(view, mapRevision)` and
-  `startDmPublisher` then leave the map out of the resend. Messages are parsed with zod: the DM side with
+- Sync (`src/sync/protocol.ts`, protocol 5): the DM sends `terrain` (base64 heights with a `revision`, only when the
+  heights or their grid change, always before the map standing on them), `map` (filtered for players, with a
+  `revision`, without heights), `encounter` (`PlayerEncounter`), `fog` (`PlayerFog`), `camera` and `view` (the
+  view's name, shown in the player page's status corner; first in every resend); the player sends `hello` to request
+  a resend and the requests of "Player devices" below. `hello` may carry `mapRevision`, the map the page already
+  has; `onResend(view, mapRevision)` and `startDmPublisher` then leave out that map and the terrain it stands on. A
+  message of another protocol gets `version` back, and a page that receives another protocol shows "The app was
+  updated; reload this page" and sends nothing more. Messages are parsed with zod: the DM side with
   `playerMessageSchema`, the player side with an envelope schema (`protocol`, `from`, payload with a string `type`).
   Filtering happens on the DM side; the player never receives hidden combatants, secret doors, hidden regions or
-  notes. Combatant tokens are sent resolved (`filterEncounterForPlayers(..., { showTurnOrder, standees, tokenOf,
-typeIconOf })`).
+  notes. `filterMapForPlayers` and `markerForPlayers` list every field they pass on, so a new field stays with the
+  DM until added there; names, tags, area saves, locks and what blocks sight or movement are blanked (token picture
+  paths can still name a creature). Combatant tokens are sent resolved
+  (`filterEncounterForPlayers(..., { showTurnOrder, standees, tokenOf, typeIconOf })`).
 - Player views (`src/sync/views.ts`): `PARTY_VIEW` (`'party'`, all vision sources) or one player character's
   combatant id, which for party members is their member id (`playerViews` uses `partyMemberId ?? id`); only that
   character's vision. View id = combatant id everywhere (fog, sheets, moves, `rebuildPlayerMessage`, `lan.rs`,
@@ -707,7 +767,8 @@ typeIconOf })`).
 - Transports. Player side (`SyncTransport`): `TauriEventTransport`, `BroadcastChannelTransport`
   (`createLocalTransport(role)`), `WebSocketTransport` (`src/sync/wsTransport.ts`; reconnects with backoff,
   announces every connect with `hello` naming the last map revision it received, stops for good on close code
-  `RELAY_LINK_REVOKED` and the page says the link no longer works). DM side (`DmTransport`: `send(views, payload)`,
+  `RELAY_LINK_REVOKED` and the page says the link no longer works; `watchLink` reports open, closed, revoked or
+  outdated). `send` returns whether the payload left. DM side (`DmTransport`: `send(views, payload)`,
   `onResend`, `onPlayerRequest`, `watchViews`):
   `LocalViewTransport` (player window; `DmApp` sets its view from `settings.playerWindow.view`, Party when that
   character is not in the encounter, none while the window is closed) and `ViewSocketTransport` (LAN and relay
@@ -716,7 +777,8 @@ typeIconOf })`).
   full resend).
 - Player window: `player.html` → `PlayerApp` with `usePlayerStore` built only from received messages.
 - Vision (`src/core/vision/`): `computeVisibility(map, terrain, {openingStates, combatants, cellsPerSquare})` returns
-  the cells each vision source sees now, by combatant id (rays vs wall spans with heights and terrain via `RayGrid`
+  the cells each vision source sees now, by combatant id (rays vs wall spans with heights, props that occlude sight
+  (only when a ray passes through one: never from or into its outline) and terrain via `RayGrid`
   buckets; light regions replace the ambient level, magical darkness wins, lights add bright/dim with shadows and
   light every source alike; darkvision, truesight, blindsight, tremorsense by range). `fog.ts` holds explored
   accumulation per source (`exploreBySource`), `viewFog(sources, ids)` (union of the given sources' sight and memory
@@ -740,20 +802,25 @@ typeIconOf })`).
   Party · Journal · People & places · Quests · Calendar, `CAMPAIGN_TABS`/`TAB_BODIES`; a campaign without a party
   opens on Party), each tab's primary action inside its
   body. Tabs live in `src/ui/campaign/` and share `useCampaignDocs`, `NotesEditor` (Write/Preview, saves 800 ms
-  after typing, on blur and on close), `EncounterLinks` and `NameDialog` (`campaignUi.tsx`). Markdown preview:
+  after typing, on blur, on close and by `flushPendingWrites`; follows a changed `value` while nothing is
+  unsaved), `EncounterLinks` and `NameDialog` (`campaignUi.tsx`). Markdown preview:
   `src/ui/components/Markdown.tsx` (headings, lists, quotes, code, bold, italic; React elements only, never HTML;
   links are shown, not followed).
 - Files: `CampaignFiles` (`src/data/campaignFiles.ts`) per campaign: `list`/`load`/`save` (stamps `updatedAt`)/
   `remove`/`newId` for the kinds `JOURNAL`, `CAST`, `QUESTS`; `importPicture`/`removePicture`/`pictureRef` for
-  people and places; `loadCalendar` (null without one)/`saveCalendar`.
+  people and places; `loadCalendar` (null without one)/`saveCalendar`. All changes run in one queue
+  (`queueCampaignWrite`, `src/state/campaignDocs.ts`) and read the file first; notes are merged line by line with
+  what was stored since (`mergeText`). `campaignDocsChanged()` makes open tabs read again (journal recorder,
+  calendar, mirror frame `campaignDocs`).
 - Journal recorder (`src/state/journalRecorder.ts`, started in `DmApp`): diffs consecutive states of the running
   encounter (`notableEvents`: round 0 → 1 starts combat, back to 0 ends it, a combatant reaching 0 HP falls, new log
   entries of kind `xp`, `loot`, `death`) and appends them via `appendToJournal(campaignId, lines, encounterId)`:
   under `## Timeline` of the current session (`currentSession`: newest entry when from today or under 12 hours
-  old), else in the next session's new entry; appends run one after another.
+  old), else in the next session's new entry; appends run in the campaign queue.
 - Calendar: `useCalendarStore` (`src/state/calendarStore.ts`, `startCalendarSync` in `DmApp`) holds the running
   encounter's campaign calendar (null without one); the Scene's time of day reads `minuteOfDay(calendar)` and writes
-  `setCalendarTimeOfDay(minute)`. `saveCampaignCalendar` keeps the store in step with the Calendar tab.
+  `setCalendarTimeOfDay(minute)`. `updateCampaignCalendar(campaignId, change)` changes the stored calendar and
+  keeps the store in step with the Calendar tab.
   Arithmetic: `toMinutes`/`fromMinutes`, `advanceCalendar`, `ADVANCE_STEPS` (short rest 1 h, long rest 8 h). The
   Calendar tab's Long rest also rests the party (`longRestParty`, below); a short rest changes no values.
 - Party session state (`src/sync/partySession.ts`): what a party member's last encounter left (HP, temporary HP,
@@ -761,7 +828,7 @@ typeIconOf })`).
   `startPartySessions` (`DmApp`, desktop only) diffs consecutive states of the open encounter like the journal
   recorder (`changedSessions`: combatants with `partyMemberId` whose values changed, whoever changed them: DM,
   player, undo) and writes them `SESSION_WRITE_DELAY_MS` (1 s) after the last change, at once when the encounter
-  closes or another opens, and on window close (`flushPartySessions`), through `updatePlayerSheet`. "Add party"
+  closes or another opens, and by `flushPendingWrites`, through `updatePlayerSheet`. "Add party"
   (`AddParty` in `AddCombatants.tsx`) reads them with `partySessions(campaignId, views)` (after due writes) and
   `addParty` starts each member with `withSession` (hit points capped by the current maximum); a member without
   one (null: rested) starts at full hit points. `sessionOf(combatant)` is the inverse. Combatants without a party
@@ -785,7 +852,8 @@ typeIconOf })`).
   accepted from loopback only); player tokens are the links' keys, the remote DM token sits among them under the
   reserved view `@dm` (see "Remote DM").
 - Routes: `/player.html?token=` (sets an `/asset`-scoped cookie with that token so relative `.gltf` resources load),
-  `/assets/*` (Vite bundle, public), `/asset/{area}/{path}?token=` (images and models only, path stays inside the
+  `/assets/*` (Vite bundle, public; HTML, JS, CSS and JSON files of the bundle go out as gzip where accepted,
+  compressed once), `/asset/{area}/{path}?token=` (images and models only, path stays inside the
   storage root via `storage::resolve`; the canonical path below the canonical root decides, so case, `./`, trailing
   dots, 8.3 short names and links cannot reach a DM-only file; documents are never served, nor the PNGs inside
   campaign folders (fog masks) except a campaign's `handouts/` and `imported-assets/`, or `terrain.png`, nor anything
@@ -796,7 +864,8 @@ typeIconOf })`).
   aborts the server task. The DM socket speaks the internet relay's view frames, status frames and uploads frames
   (see below); a player gets only frames of its
   link's view, and only the player messages `rebuild_player_message` accepts pass, rebuilt and at most 10 at once
-  then one per 500 ms (more are dropped); any other player message closes its socket. Changed links close the
+  then one per 500 ms per link (more are dropped); any other player message closes its socket. A link has at most 8
+  sockets (then 429); a ping every 30 s drops sockets that did not answer the one before. Changed links close the
   sockets of withdrawn tokens with `RELAY_LINK_REVOKED` and of reassigned ones with 1013.
 - Bundle files come from `app.asset_resolver()` (`src-tauri/src/frontend.rs`): release builds embed `dist/`; dev
   builds (devUrl set) read `dist/` from disk, so run `pnpm build` before testing the LAN view under `pnpm app:dev`.
@@ -825,20 +894,22 @@ A second device of the DM on the LAN (a laptop at the table) runs the full DM UI
 desktop app, which stays the authority: files, undo history, fog worker, autosave, journal, sound, player window,
 LAN players and relay all stay on the desktop.
 
-- Link: `settings.dmRemote {enabled, rotation}` (settings v14, off by default). While on, `useLanStore` derives the
+- Link: `settings.dmRemote {enabled, rotation}` (off by default). While on, `useLanStore` derives the
   token `linkToken(playerLinks.secret, '@remote-dm', rotation)` and passes it as `remoteDm` to
   `lan_start`/`lan_set_links`; New link raises `rotation`, which kicks a connected remote DM with
   `RELAY_LINK_REVOKED`. UI: DM link (on/off, copy, QR, New link) in `LanDmLink` while the server runs (Settings >
   Players > LAN, and behind the link button of `LanLine`); the LAN line says "Remote DM connected".
-- `lan.rs`: `Role::RemoteDm` is accepted from any peer (the loopback-only DM token is unchanged).
-  `GET /dm.html?token=` serves `index.html` and sets `fogwarden-dm=<token>; Path=/; HttpOnly; SameSite=Strict`;
-  players and the loopback DM get 403, and the DM link gets 403 on `/player.html`. Storage routes, remote DM only,
-  token from `?token=` or that cookie: `GET /dm/storage/roots`, `GET read?area&path` (bytes),
-  `PUT write?path` (512 MiB body limit), `GET list?area&path`, `GET exists?area&path`, `POST remove?path`,
+- `lan.rs`: `Role::RemoteDm` is accepted from any peer (the loopback-only DM token is unchanged). `GET
+/dm.html?token=` serves `index.html` and sets `fogwarden-dm=<token>; Path=/; HttpOnly; SameSite=Strict`; players and
+  the loopback DM get 403, and the DM link gets 403 on `/player.html`. Storage routes, remote DM only, token from
+  `?token=` or that cookie: `GET /dm/storage/roots`, `GET read?area&path` (bytes), `PUT write?path` (512 MiB body
+  limit, the body is read after the link check), `GET list?area&path`, `GET exists?area&path`, `POST remove?path`,
   `POST copy?area&from&to`, all below `/dm/storage/`, running `storage.rs`'s own functions in `spawn_blocking`
   (`storage::resolve` refuses paths leaving the root, `write_data`/`remove_data` keep the version history and refuse
-  writes into it; errors are 400). `/asset` serves a remote DM the pictures inside documents too (terrain, fog
-  masks), with the same type check and canonical-path containment.
+  writes into it; errors are 400). Every route refuses `history/`, by the real path, and a copy of a whole area; while
+  the desktop changes its data folder (`storage_pause_remote`, held by `switchDataFolder`) all answer 503. The link
+  cannot be turned on while the data root holds secrets (`secrets::check_remote_dm`). `/asset` serves a remote DM the
+  pictures inside documents too (terrain, fog masks), with the same type check and canonical-path containment.
 - Socket: the remote DM's `/ws` (8 MiB message limit) is a third channel. A DM frame `@dm\n<text>` reaches every
   remote DM as `<text>`; a remote DM's text reaches the DM as `@dm\n<text>`; every join and leave sends the DM
   `@dm-count\n<n>`, also in its greeting while n > 0. `LanTransport` takes these frames before the view-frame
@@ -848,32 +919,42 @@ LAN players and relay all stay on the desktop.
   `useRemoteDmStore.host`. `DmApp` then renders `RemoteDmServices` instead of `DesktopServices`: no
   `useActiveEncounter`, fog tracker, view links, player uploads, calendar sync, journal, dmSound (the library is
   loaded once), updater, publishers, LAN refresh or player window; `RemoteDmBanner` shows "Remote DM — controlled
-  desktop: <host>" with the connection state and Reconnect. Autosave runs for the map editor; `setSettings` writes
-  nothing and `init` runs no data conversions (the desktop owns both).
-- Mirror (`src/sync/dmMirror.ts`): the desktop's `startDmMirrorPublisher(lan.remoteDms, {changeMap})` sends
+  desktop: <host>" with the connection state and Reconnect (Reload when outdated). Autosave runs for the map editor;
+  `setSettings` writes nothing and `init` runs no data conversions (the desktop owns both).
+- Mirror (`src/sync/dmMirror.ts` wires it; messages in `mirrorProtocol.ts`, the encounter's two halves in
+  `mirrorEncounter.ts`, the session's in `mirrorSession.ts`): every message carries `MIRROR_PROTOCOL_VERSION`; the
+  desktop answers another version with `version`, and a page that receives one becomes `outdated` and asks for a
+  reload. The desktop's `startDmMirrorPublisher(lan.remoteDms, {changeMap})` sends
   `map{mapKey, map}` once per map object (the remote DM says which it holds in `hello{mapKey}`),
-  `snapshot{encounter, revision, base, canUndo, canRedo, mapKey, rejected}` after a hello, an encounter switch
+  `snapshot{encounter, revision, base, epoch, canUndo, canRedo, mapKey, rejected}` after a hello, an encounter switch
   (`onEncounterChange` with null patches from `open`/`close`) or a refused update,
-  `patches{patches, from, to, base, canUndo, canRedo, origin}` after every `update`/`undo`/`redo`,
+  `patches{patches, from, to, base, epoch, canUndo, canRedo, origin}` after every `update`/`undo`/`redo`,
   `fog{fog, computeMs}` from the visibility worker,
-  `session` (shown handout, turn order, camera push and pushed camera, music, interlude, campaign calendar,
-  `lastEncounter`), `views{views, linked, campaignId, features, players}` (the desktop's `useViewLinksStore`
-  without the link tokens, so Show and Chat offer the same audiences; on a hello and whenever it changes),
+  `session{change: {values, revisions}}` (shown handout, turn order, camera push, music, interlude, campaign
+  calendar, `lastEncounter`: all after a hello, then each changed field alone, whoever changed it),
+  `views{views, linked, campaignId, features, players}` (the desktop's `useViewLinksStore` without the link tokens, so
+  Show and Chat offer the same audiences; on a hello and whenever it changes),
   `inbox{edits, uploads, accepted}` (`usePlayerDataStore.pending`, `usePlayerUploadStore`),
   `links{tokens, lanHosts, onlineBase}` (`useLinkServersStore`: the remote DM is the DM's own device and may hand
-  out links), `connected{connected}` (`useConnectedViewsStore`), `answer{id, value, error}` and pings. The remote
-  DM sends
-  `hello`, `update{id, encounterId, base, label, patches}`, `undo`, `redo`, `session`, `ping`, `effect` (sound
-  board), `changeMap` (Play's map dialog), `call{id, call}` (a `DmCall`, see "Player devices"; pending calls fail
-  when the socket closes) and `refresh` (after its writes; the desktop reloads library and sounds).
+  out links), `connected{connected}` (`useConnectedViewsStore`), `campaignDocs` (open tabs read their documents
+  again), `answer{id, value, error}` and pings. The remote DM sends
+  `hello`, `update{id, encounterId, base, epoch, label, patches}`, `undo{epoch}`, `redo{epoch}`, `session` (one
+  field with the revision it was changed on), `ping`, `effect` (sound board), `changeMap` (Play's map dialog), `call{id,
+call}` (a `DmCall`, see "Player devices"; pending calls fail when the socket closes) and `refresh` (after its
+  writes; the desktop reloads library and sounds).
 - Conflicts: `base` counts the desktop's tracked changes (patches outside `log`, `fog`, `chat`), undo, redo and
   encounter switches. The desktop applies an update through its real `update(recipe, label)` (one undo history) only
   if it is for the open encounter and has no tracked patch or the same base; log and chat lines the remote DM
   appended go to the end of the desktop's list. Otherwise, or when the patches no longer apply, it sends a snapshot
-  with `rejected` and the remote DM tells the user. The remote DM's store (`setEncounterRemote`) applies its own
-  changes at once and marks them saved; the client keeps the confirmed state plus pending updates, drops one when
-  its patches come back (`origin`), predicts `base` from the tracked updates still on their way and starts over
-  with a hello when a patch frame does not follow the last revision.
+  with `rejected`. Every refusal and encounter or map switch raises `epoch`; tracked updates (and undo, redo) of an
+  older epoch are ignored, so none made on top of a refused one ever applies. The remote DM's store
+  (`setEncounterRemote`) applies its own changes at once and marks them saved; the client keeps the confirmed state
+  plus pending updates, drops one when its patches come back (`origin`), predicts `base` from the tracked updates
+  still on their way, tells the user when a snapshot voids pending ones, and starts over with a hello when a patch
+  frame does not follow the last revision. Until the desktop's snapshot arrives after a connect, encounter changes
+  are refused before they show (`EncounterRemote.accepts`) and session changes are taken back, both with a notice.
+- Session conflicts: the desktop counts a revision per field and takes a remote change only on the current one; the
+  remote DM counts its own changes ahead and ignores older revisions, so every side ends with the desktop's value.
 - Clocks: music and interlude positions use each machine's `Date.now()`; LAN machines keep close enough time.
 
 ## Internet relay
@@ -888,51 +969,52 @@ LAN players and relay all stay on the desktop.
   view) go to the DM on connect and whenever players or links change; uploads frames `{uploads: [PlayerUpload]}`
   (every waiting player upload, oldest first) on connect and whenever one arrives or is deleted
   (`relayNoticeSchema`).
-- Relay (`server/`, Node 20+, `ws`): `createRelay({dmKey, dataDir})` (`relayServer.ts`), entry `relay.ts` (env
-  `FOGWARDEN_DM_KEY`, `FOGWARDEN_RELAY_PORT`, `FOGWARDEN_RELAY_HOST`, `FOGWARDEN_RELAY_DATA`), bundled by `pnpm build:server`
-  (`tools/build-server.ts`, esbuild) into `dist-server/relay.mjs`. Routes: `/health`; `/?t=<token>` and
-  `/player.html` (uploaded player page, sets the `/asset` token cookie); `/assets/*` (uploaded bundle, public);
-  `/asset/{area}/{path}?token=` (uploaded assets); `/ws` (players with `?token=`, the DM with the subprotocols
-  `fogwarden-dm` + DM key, never in a logged URL); `PUT /api/player-upload/{name}?token=` (player pictures, see
-  "Player devices"). Player tokens are the keys of the links table. DM API with
-  `Authorization: Bearer <key>`: `GET /api/session` (`{api, players}`), `PUT /api/links` (replaces the token → view
-  table and the views that may upload, kept in `dataDir/links.json` across restarts; withdrawn tokens' sockets close
-  with `RELAY_LINK_REVOKED`, reassigned ones with 1013), `POST /api/missing` (which upload targets differ by
-  SHA-256), `PUT
-/api/asset/{area}/{path}` and `PUT /api/bundle/{path}` (hash header checked, 1 GiB limit `RELAY_MAX_UPLOAD_BYTES`,
-  nginx `client_max_body_size 1024m`, extension allowlist,
-  `containedPath`, atomic rename), `GET` and `DELETE /api/player-upload/{id}` (a waiting player upload; deleting a
-  gone one is no error). The relay pings every 30 s and drops players more than 16 MiB behind.
+- Relay (`server/`, Node 20+, `ws`): `createRelay({dmKey, dataDir})` (`relayServer.ts`: routes and DM login;
+  `assets.ts`: bundle and assets, `playerUploads.ts`, `sockets.ts`, `links.ts`: links table and rates, `http.ts`: file
+  answers), entry `relay.ts` (env `FOGWARDEN_DM_KEY`, `FOGWARDEN_RELAY_PORT`, `FOGWARDEN_RELAY_HOST`,
+  `FOGWARDEN_RELAY_DATA`), bundled by `pnpm build:server` (`tools/build-server.ts`, esbuild) into
+  `dist-server/relay.mjs`. Routes: `/health`; `/?t=<token>` and `/player.html` (uploaded player page, sets the
+  `/asset` token cookie); `/assets/*` (uploaded bundle, public); `/asset/{area}/{path}?token=` (uploaded assets);
+  `/ws` (players with `?token=`, the DM with the subprotocols `fogwarden-dm` + DM key, never in a logged URL); `PUT
+/api/player-upload/{name}?token=` (player pictures, see "Player devices"). Player tokens are the keys of the links
+  table. DM API with `Authorization: Bearer <key>`: `GET /api/session` (`{api, players}`), `PUT /api/links` (replaces
+  the token → view table and the views that may upload, kept in `dataDir/links.json` across restarts; withdrawn
+  tokens' sockets close with `RELAY_LINK_REVOKED`, reassigned ones with 1013), `POST /api/missing` (which upload
+  targets differ by SHA-256), `PUT /api/asset/{area}/{path}` and `PUT /api/bundle/{path}` (hash header checked, 1 GiB
+  limit `RELAY_MAX_UPLOAD_BYTES`, nginx `client_max_body_size 1024m` without request buffering, so refused bodies
+  never reach the disk, 3 h request timeout, extension allowlist, `containedPath`, atomic rename), `GET` and `DELETE
+/api/player-upload/{id}` (a waiting player upload; deleting a gone one is no error). The relay pings every 30 s,
+  takes 8 sockets per link, drops players more than 16 MiB behind and compresses bundle text like the LAN server.
 - Player bundle: `tools/vite-relay-plugin.ts` copies `relay.mjs` into `dist/` (so `pnpm build` fails without
-  `build:server`, which `pnpm build` runs first) and writes `dist/player-bundle.json` (every built file except
-  `index.html` and source maps, the player page last). On connect the app reads them through the `frontend_file`
+  `build:server`, which `pnpm build` runs first) and writes `dist/player-bundle.json` (`playerFiles`: every built file
+  reachable from the player page, which comes last). On connect the app reads them through the `frontend_file`
   command, hashes the bytes it read (the asset resolver rewrites HTML for the CSP, so the page differs from `dist/`)
   and uploads what changed, so app updates never need a relay redeploy.
-- DM side: `useRelayStore` (`src/state/relayStore.ts`: `link`, `players`, `baseUrl`, `lastError`, `transport`)
-  and `src/sync/relayClient.ts`: `fetchRelaySession` (refuses a relay of another API version with an "update the
-  server" or "update the app" message), `pushRelayLinks` (links and `uploadViews`, on connect and whenever the links
-  or the campaign's player features change),
-  `RelayUploader` (`ensure(refs)` uploads assets plus glTF/GLB side files found by `modelSideFiles`, remembered per
-  connection, and refuses `history/` paths; `uploadBundle`) and `RelayTransport` (a `ViewSocketTransport` whose
-  sends wait for the assets `collectAssetRefs` finds anywhere in the payload, and a `PlayerUploadSource` with the DM
-  key). `DmApp` adds the transport to
-  `startDmPublisher`. Plain `http://` URLs are refused except for loopback (the DM key would travel unencrypted).
+- DM side: `useRelayStore` (`src/state/relayStore.ts`: `link`, `players`, `baseUrl`, `lastError`, `transport`) and
+  `src/sync/relayClient.ts`: `fetchRelaySession` (refuses a relay of another API version with an "update the server"
+  or "update the app" message), `pushRelayLinks` (links and `uploadViews`, on connect and whenever the links or the
+  campaign's player features change), `RelayUploader` (`ensure(refs)` uploads assets plus glTF/GLB side files found by
+  `modelSideFiles`, remembered per connection until `forget(path)`, which `watchDataFiles` calls for every data file
+  the app writes or removes; broken assets hold no others back; refuses `history/` paths; `uploadBundle`) and
+  `RelayTransport` (a `ViewSocketTransport` whose sends wait for the assets `collectAssetRefs` finds anywhere in the
+  payload, and a `PlayerUploadSource` with the DM key). `DmApp` adds the transport to `startDmPublisher`. Plain
+  `http://` URLs are refused except for loopback (the DM key would travel unencrypted).
 - Setup (`src-tauri/src/deploy.rs`, `russh` with `ring`): templates `src-tauri/src/deploy/install.sh` and
   `fogwarden-relay.nginx.conf` filled with the validated domain, email and port; commands `deploy_write_files(folder,
-setup)`, `deploy_host_key(host, port)` (`SHA256:` fingerprint, confirmed and stored in
-  `settings.remote.knownHosts` by the UI), `deploy_run(request, events)` (uploads to `~/fogwarden-relay-setup/` with
-  `cat` over exec, runs the script as root, directly or via `sudo`, streams lines to a `Channel`, returns the DM key
-  from the `FOGWARDEN_DM_KEY=` line, which never reaches the log). The script refuses a relay port another process
-  listens on, installs Node 22 (NodeSource) when needed, user and systemd unit `fogwarden-relay`,
-  `/etc/fogwarden-relay/relay.env` with the DM key (kept on re-runs), the nginx site (WebSocket upgrade on `/ws`) and,
-  given an email, a certbot certificate. With `nginx-manager` on the path (HTTPS-only nginx built from site specs) it
-  writes no nginx site: it validates `/etc/fogwarden-relay/fogwarden-relay.site.env` first, gets the certificate
-  with `certbot certonly --webroot` (webroot read from the `acme-challenge` location in `nginx -T`, deploy hook
-  reloads nginx), then `nginx-manager register` + `apply` and checks `/health` over HTTPS on 127.0.0.1.
+setup)`, `deploy_host_key(host, port)` (`SHA256:` fingerprint, confirmed and stored in `settings.remote.knownHosts`
+  by the UI), `deploy_run(request, events)` (uploads to `~/fogwarden-relay-setup/` with `cat` over exec, runs the
+  script as root, directly or via `sudo`, streams lines to a `Channel`, returns the DM key from the
+  `FOGWARDEN_DM_KEY=` line, which never reaches the log). The script refuses a relay port another process listens on,
+  installs Node 22 (NodeSource) when needed, user and systemd unit `fogwarden-relay`, `/etc/fogwarden-relay/relay.env`
+  with the DM key (kept on re-runs unless `newDmKey` is set), the nginx site (WebSocket upgrade on `/ws`) and, given
+  an email, a certbot certificate. With `nginx-manager` on the path (HTTPS-only nginx built from site specs) it writes
+  no nginx site: it validates `/etc/fogwarden-relay/fogwarden-relay.site.env` first, gets the certificate with
+  `certbot certonly --webroot` (webroot read from the `acme-challenge` location in `nginx -T`, deploy hook reloads
+  nginx), then `nginx-manager register` + `apply` and checks `/health` over HTTPS on 127.0.0.1.
 - UI: `src/ui/server/OnlineSection.tsx` in Settings > Players (`src/ui/settings/PlayersSection.tsx`): Online (URL,
   DM key, connect, connection test via `/health` + `/api/session`, _Hand out links_) and _Set up a server…_ (dialog with
   domain, email, relay port and `DeployDialog`). Settings `remote` (schema
-  v5): `url`, `dmKey`, `setup`, `ssh` (no password), `knownHosts`.
+  v5): `url`, `dmKey` (stored with the secrets), `setup`, `ssh` (no password), `knownHosts`.
 
 ## Player devices
 
@@ -943,13 +1025,13 @@ transports' `onPlayerRequest`, tagged with the view of the link it came over.
   (own combatant id, map point). `playerMessageSchema` bounds every field (dice `PLAYER_DICE_PATTERN`, label 40
   characters, coordinates within ±1,000,000 ft); `rebuildPlayerMessage(text, view)` additionally refuses rolls and
   moves from the party view and moves of another view's token. The LAN server (`rebuild_player_message` in
-  `lan.rs`) and the relay apply the same rules and the same rate limit (`RateLimit`, `playerRateLimit`).
+  `lan.rs`) and the relay apply the same rules and the same rate limit per link (`RateLimit`, `LinkTable.allow`).
 - DM side: `startDmPublisher` passes requests to `handlePlayerRequest` (`src/sync/playerRequests.ts`): a roll is
   rolled with `rollDice`, logged ("Thorin rolls Perception 1d20+3: …", no undo step) and answered to that view as
   `rolled`; a point becomes a ping; a move is checked by `checkPlayerMove` (encounter `playersMoveTokens`, own
-  visible placed player character, map present), snapped like a DM drag (`snapTokenPoint`, height above the ground
-  kept), measured with the diagonal rule and applied as one undo step "Move <name>" with a log line; a refused move
-  is a notice for the DM. Errors go to `reportError`. Chat, notes and sheet edits: see below.
+  visible placed player character, map present, no `moveObstacle`; the DM's drags skip the checks), snapped like a DM
+  drag (`dragTokenPoint`, height above the ground kept), measured with the diagonal rule and applied as one undo step "Move <name>" with a log line; a refused move
+  is a notice for the DM and that player. Errors go to `reportError`. Chat, notes and sheet edits: see below.
 - Sheet: a character's view gets `PlayerEncounter.sheet` (`playerSheet`: exact hit points, AC, speeds and spell
   slots of the library creature via `creatureResources`, conditions, concentration, death saves at 0 HP) and, while
   the encounter allows moves, `ownMoves` (the diagonal rule). Only the view whose id is a shown player character's
@@ -1067,8 +1149,9 @@ kind: say|roll, text}`, at most `CHAT_MAX_LINES` 200, `appendChat` drops the old
   whisper). `chatVisibleTo(line, view)`: never the party view; `all` reaches every character view, a player's
   whisper only its writer, a DM whisper only its view. `playerChatLines` also needs `chat` for said lines and
   `sharedRolls` for roll lines. The publisher sends `chatLines` per view: the lines after the last one that view
-  got, or all of them with `reset` when that line is gone (other encounter, switch off) and in every resend that
-  has lines. A shared roll (`roll.share` while `sharedRolls`) adds a `roll` line to everyone besides the log.
+  got, or all of them with `reset` when that line is gone (other encounter, switch off) and in every resend of a
+  character's view, even without lines; a page whose `view` changes character drops the old one's chat, notes and
+  rolls. A shared roll (`roll.share` while `sharedRolls`) adds a `roll` line to everyone besides the log.
   DM: Chat tab next to Log in the Play inspector (`ChatPanel`, `src/ui/encounter/ChatPanel.tsx`: every line with
   its receivers, "Send to" everyone or one character view via `AudienceField`, shared with `ShowPanel`). Player:
   the Chat tab of the player panel (`PlayerChat`, `src/ui/player/PlayerChat.tsx`): lines, marked read while the
@@ -1090,8 +1173,11 @@ kind: say|roll, text}`, at most `CHAT_MAX_LINES` 200, `appendChat` drops the old
 - Notes: `note` needs `playerNotes` and a linked character view; the publisher sends `notes` to that view alone
   when they change and in resends. Player: the Notes tab of `SHEET_TABS` (`kind: 'notes'`, shown without the full
   sheet too; `sheetTabsFor`, `SheetTabBody`) uses `NotesEditor` (saves 800 ms after typing) and says the DM reads
-  them. DM: the campaign Party tab's sheet (`DmCharacterSheet` with `campaignId` and the member id) shows them
-  read-only, live from the store or else from the file.
+  them. The text counts as saved once the DM's `notes` repeat it; until then `usePlayerStore.ownNote` keeps it,
+  the tab says when it waits for a connection, and it goes out again after every resend (`resendNote`). Other
+  requests that cannot leave show a notice (`createPlayerSend`), and the chat box keeps its text.
+  DM: the campaign Party tab's sheet (`DmCharacterSheet` with `campaignId` and the member id) shows them read-only, live
+  from the store or else from the file.
 - Sheet edits (`src/sync/sheetEdits.ts`): `checkSheetEdit(ctx, view, request)` refuses unless `sheetEdits` is on,
   the combatant is the view's own shown character (`ownCharacter`) and the value is in range: HP ≤ max, temp HP
   ≤ 999, a slot level the creature has (`creatureResources`) and used ≤ its slots, hit dice used ≤ `level`, death
@@ -1103,15 +1189,18 @@ kind: say|roll, text}`, at most `CHAT_MAX_LINES` 200, `appendChat` drops the old
   newer edit of the same value, `sheetEditTarget`, replaces it; written to `pending.json`) and answers "Waiting for
   the DM"; asking for the value the character already has takes the queued edit back ("Taken back").
   The Requests tab (above) offers Accept
-  (`acceptSheetEdit`: checks again and drops the edit with a notice when the value is no longer `before`) and
-  Reject (`rejectSheetEdit`); both take it off the queue and its file (`takeSheetEdit`). Every notice that answers
+  (`acceptSheetEdit`: checks again; it throws and keeps the edit while something it needs is missing: no encounter
+  open, the character not in it, the sheet or library not loaded, the switch off; it drops the edit with a notice
+  and throws when it is no longer valid or the value is no longer `before`) and Reject (`rejectSheetEdit`); a
+  finished edit leaves the queue and its file (`takeSheetEdit`). Every notice that answers
   an edit for good (refused, taken back, accepted, dropped, declined) carries it as `settles`. The publisher merges
   the overlay into the sent sheet (`detailsWithOverlay` → `applySheetOverlay`, memoised per overlay and library
   sheet) and sends `sheet.hitDice {used, max: level}`. Player: with `encounter.sheetEdits` the Combat tab shows
   `SheetNumber` steppers (`SheetEditNumber`) for HP, temp HP, death saves, slots used and hit dice spent, the
   Inventory tab for counts and coins plus an Equipped checkbox; in `approve` mode a hint says the DM accepts each
   change, and `usePlayerStore.waitingEdits` (`src/ui/player/waitingEdits.ts`) keeps each sent edit until a notice
-  `settles` it or the view's character changes: the field shows it "(waiting for the DM)" and the next step
+  `settles` it, a resend's `waitingEdits` (the DM's queue for that view) replaces the list or the view's character
+  changes: the field shows it "(waiting for the DM)" and the next step
   starts from it, while the DM's sheet still shows the value the player saw. Answers arrive as `notice` and show
   briefly at the top (`PlayerNotice`).
 - Own conditions and concentration: `campaign.playerFeatures.selfEffects` (`off`/`auto`/`approve`, campaign v5,
@@ -1174,7 +1263,7 @@ kind: say|roll, text}`, at most `CHAT_MAX_LINES` 200, `appendChat` drops the old
 
 ## Conventions
 
-See `~/.omp/agent/RULES.md` and `PLAN.md` §11. In short: one `return` per function (error `throw`s allowed), no
+One `return` per function (error `throw`s allowed), no
 `continue`, `break` only in `switch`, lines ≤ 120, `//` comments ≤ 80 columns and explain _why_, no swallowed errors,
 no stubs/TODOs. Format with `pnpm format`; check with `pnpm typecheck`, `pnpm lint`, `pnpm test`.
 
@@ -1189,7 +1278,8 @@ no stubs/TODOs. Format with `pnpm format`; check with `pnpm typecheck`, `pnpm li
 - Scene state per encounter: `encounter.atmosphere` `{mood, combatMood, minute, weather}`; the music follows
   `activeMood` (combat = `round > 0`), so Start/End combat switch it without hooks. DM runtime `startDmSound()`
   (`src/sound/dmSound.ts`, in `DmApp`) loads `useSoundStore` (`src/sound/soundStore.ts`; files via
-  `src/data/soundFiles.ts` from `repository.librarySources()`) and plays through `AudioOutput`
+  `src/data/soundFiles.ts` from `repository.librarySources()`; edits read the user's `sounds.json` first, one after
+  another, and fail while it cannot be read) and plays through `AudioOutput`
   (`src/sound/audioOutput.ts`: media elements, 2.5 s crossfade, effects, ambient loops, blocked autoplay reported
   by `onBlocked`) at `settings.audio.volume * dmVolume`. Interludes: `startInterlude(asset)` / `stopInterlude()`
   (`src/sound/interlude.ts`, used by Show).
@@ -1216,8 +1306,8 @@ no stubs/TODOs. Format with `pnpm format`; check with `pnpm typecheck`, `pnpm li
   `<os>-<arch>-<bundle type>` (`linux-x86_64-deb`) before `<os>-<arch>` (`linux-x86_64`, the AppImage).
 - `src/core/updates.ts`: `autoCheckDecision(settings.updates, now, playing)` → `check` | `wait` | `skip` (switched
   off or checked within 24 h: skip; Play with combat running: wait).
-- `src/state/updateStore.ts`: `useUpdateStore` (`status`, `check()`, `install()`: flushes map and encounter, then
-  `downloadAndInstall` and `relaunch`); check and install failures become a `failed` status with a plain message.
+- `src/state/updateStore.ts`: `useUpdateStore` (`status`, `check()`, `install()`: `flushPendingWrites`, `download`,
+  flush, `install`, flush, `relaunch`); check and install failures become a `failed` status with a plain message.
   `startAutoUpdateCheck()` (desktop, started in `DmApp`) decides once per app start, stamps
   `settings.updates.lastCheck` and reports a found version or a failure as a notice.
 - Bundles: `tauri.conf.json` builds the NSIS installer (`icons/icon.ico`); `tauri.linux.conf.json`, which Tauri

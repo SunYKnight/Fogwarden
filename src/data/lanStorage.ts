@@ -11,6 +11,7 @@ function unavailable<T>(path: string): Promise<T> {
  */
 export class LanStorage implements Storage {
   readonly kind = 'lan' as const;
+  readonly secrets = null;
 
   /** `serverUrl`: origin of the LAN server, e.g. `http://192.168.1.5:7717`. */
   constructor(
