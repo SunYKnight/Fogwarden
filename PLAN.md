@@ -25,7 +25,7 @@ A desktop app for a Dungeon Master running 5e encounters at the table:
 |---|---|---|
 | Language | TypeScript (strict) | Chosen. One language for DM view, player view and LAN browser client. |
 | Shell | Tauri 2 | Small binaries, native windows (multi-window), file system + dialogs, Rust side can later host the LAN server. |
-| UI | React 18 + Vite | Largest ecosystem; first-class Three.js binding. |
+| UI | React 19 + Vite | Largest ecosystem; first-class Three.js binding. |
 | 3D | Three.js via react-three-fiber + drei | Custom shaders for map projection/fog, TransformControls/gizmos for the editor, GLTFLoader for Blender models. |
 | State | Zustand + Immer | Small, works across React and non-React (render loop, workers); Immer patches give undo/redo and sync deltas for free. |
 | Schemas | Zod | Validate every file read from disk; versioned migrations. |
@@ -51,7 +51,7 @@ Toolchain on this machine: Node 24, pnpm 10, Rust 1.95 (MSVC target), WebView2 1
 ## 3. Repository layout — source vs. build vs. data
 
 ```
-261012_DnD_DMTool/
+Fogwarden/
   PLAN.md
   package.json, pnpm-lock.yaml, tsconfig*.json, vite.config.ts
   src/                     # all TypeScript source
@@ -70,7 +70,6 @@ Toolchain on this machine: Node 24, pnpm 10, Rust 1.95 (MSVC target), WebView2 1
   content/                 # SHIPPED default content, versioned in git (SRD 5.1 only)
     creatures/  markers/  maps/  LICENSE-SRD.md
   tools/                   # CLI scripts: raw stat block import, content build
-  tests/                   # e2e smoke tests
   docs/
   # build output (all gitignored)
   dist/                    # vite build
@@ -226,7 +225,7 @@ Order: M0 → M1 (only what M2 needs first: map schema, storage) → **M2** → 
 
 ## 11. Conventions
 
-Agent and code rules: `~/.omp/agent/RULES.md` (loaded for every session). Project-specific consequences:
+See also `docs/ARCHITECTURE.md`, "Conventions".
 - One `return` per function, no `continue`, `break` only in `switch`; error exits via `throw`.
   ESLint enforces `no-continue`; single return is checked in review.
 - Max line length 120: Prettier `printWidth: 120`, ESLint `max-len` 120 (comments 80).

@@ -18,19 +18,10 @@ internet relay, while table play (player window, LAN phones) keeps working uncha
 - **Identity stays the link.** A character's link token (HMAC, `linkToken`) is the player's login; "New link" in
   `PlayerLinks` revokes it. No accounts.
 
-## Phase 0: relay on a real server (prerequisite)
+## Phase 0: relay on a real server (done)
 
-`ONLINE_PLAY_AVAILABLE = false` (`src/ui/server/OnlineSection.tsx`) hides all of online play until it has run
-against a real server (`PLAN.md`, "To do: online play").
-
-1. DNS: `fogwarden.homejj.ch` A `83.228.243.48`, AAAA `2001:1600:18:202::258`.
-2. Deploy with the install script (nginx-manager mode, relay port 7718).
-3. Turn `ONLINE_PLAY_AVAILABLE` on in a dev build, connect, open a character link on a phone over mobile data.
-   Check map, fog, token moves, rolls, handouts, music, reconnect after airplane mode, link rotation.
-4. Fix what breaks, switch the flag on, add the search keywords back, release.
-
-Acceptance: the PLAN.md checklist passes from a phone on mobile data; `nginx-manager list` shows the other five
-sites unchanged.
+The relay runs on a real server (nginx-manager mode, relay port 7718) and online play is part of the app. Still to
+try by hand: join from a phone on mobile data (`PLAN.md` §10, "To do: online play").
 
 ## Phase 1: full character sheet, read-only
 
