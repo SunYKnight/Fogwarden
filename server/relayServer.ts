@@ -35,8 +35,8 @@ import {
 import { containedPath, FileStore, HttpError } from './store';
 
 const RELAY_SERVICE = 'fogwarden-relay';
-/** Player messages are a hello, a roll, a ping or a move; anything bigger is not a valid message. */
-const PLAYER_MESSAGE_LIMIT = 1024;
+/** A note of `PLAYER_NOTE_MAX` characters, each escaped to six bytes, and its envelope fit (`lan.rs` has the same). */
+const PLAYER_MESSAGE_LIMIT = 128 * 1024;
 /** A player may send this many messages at once, then one per `PLAYER_REFILL_MS`; more are dropped. */
 const PLAYER_BURST = 10;
 const PLAYER_REFILL_MS = 500;
@@ -448,7 +448,11 @@ export async function createRelay({ dmKey, dataDir }: RelayOptions): Promise<Rel
   };
 
   const dispatch = async (request: IncomingMessage, response: ServerResponse) => {
-    const url = new URL(request.url ?? '/', 'http://relay');
+    // Null for a target that is no URL, such as `//host:99999/`.
+    const url = URL.parse(request.url ?? '/', 'http://relay');
+    if (url === null) {
+      throw new HttpError(400, 'not a valid URL');
+    }
     const segments = url.pathname.split('/').slice(1);
     const api = segments[0] === 'api';
     const method = request.method === 'HEAD' ? 'GET' : (request.method ?? '');
@@ -557,12 +561,18 @@ export async function createRelay({ dmKey, dataDir }: RelayOptions): Promise<Rel
   };
 
   server.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const url = new URL(request.url ?? '/', 'http://relay');
+    // Node leaves the socket to this handler: an 'error' nobody listens to,
+    // such as a client reset during a refusal, would end the process.
+    socket.on('error', () => socket.destroy());
+    // Thrown here, an invalid URL would end the process: anyone may send one.
+    const url = URL.parse(request.url ?? '/', 'http://relay');
     const protocols = (request.headers['sec-websocket-protocol'] ?? '').split(',').map((p) => p.trim());
     const asDm = protocols[0] === RELAY_DM_PROTOCOL;
-    const token = url.searchParams.get('token') ?? '';
+    const token = url?.searchParams.get('token') ?? '';
     const view = links.get(token);
-    if (url.pathname !== '/ws') {
+    if (url === null) {
+      reject(socket, 400, 'Bad Request');
+    } else if (url.pathname !== '/ws') {
       reject(socket, 404, 'Not Found');
     } else if (asDm && secretMatches(dmKey, protocols[1] ?? '')) {
       dmSockets.handleUpgrade(request, socket, head, (ws) => dmSockets.emit('connection', ws, request));

@@ -66,9 +66,9 @@ const REMOTE_DM_COUNT: &str = "@dm-count\n";
 const REMOTE_DM_MESSAGE_LIMIT: usize = 8 * 1024 * 1024;
 // Map pictures and packs a remote DM imports go through one write.
 const REMOTE_DM_WRITE_LIMIT: usize = 512 * 1024 * 1024;
-// Player messages are a hello, a roll, a ping or a move; anything bigger is
-// not a valid message.
-const PLAYER_MESSAGE_LIMIT: usize = 1024;
+// The longest note, each character escaped to six bytes, and its envelope
+// fit (`server/relayServer.ts` has the same).
+const PLAYER_MESSAGE_LIMIT: usize = 128 * 1024;
 // A player may send this many messages at once, then one per
 // `PLAYER_REFILL`; more are dropped (`server/relayServer.ts` does the same).
 const PLAYER_BURST: f64 = 10.0;
@@ -2406,6 +2406,10 @@ mod tests {
 
         a.send(WsMessage::text(HELLO)).await.unwrap();
         assert_eq!(next_text(&mut dm).await, format!("A\n{HELLO}"));
+        let text = "\\u0001".repeat(20_000);
+        let note = format!(r#"{{"protocol":3,"from":"player","payload":{{"type":"note","text":"{text}"}}}}"#);
+        a.send(WsMessage::text(note.as_str())).await.unwrap();
+        assert_eq!(next_text(&mut dm).await, format!("A\n{note}"));
         let only_a = r#"{"protocol":1,"from":"dm","payload":{"type":"map","revision":1,"map":null}}"#;
         let both = r#"{"protocol":1,"from":"dm","payload":{"type":"camera","camera":null}}"#;
         dm.send(WsMessage::text(format!("A\n{only_a}"))).await.unwrap();

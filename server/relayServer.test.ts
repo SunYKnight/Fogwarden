@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect as connectTcp, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -20,6 +20,7 @@ import {
   type RelaySession,
   type RelayStatus,
 } from '@/sync/relayApi';
+import { PLAYER_NOTE_MAX } from '@/sync/protocol';
 import { createRelay, type Relay } from './relayServer';
 
 const DM_KEY = 'a'.repeat(64);
@@ -165,8 +166,33 @@ describe('relay sockets', () => {
     await putLinks({ [TOKEN_A]: 'A' });
     const a = player(TOKEN_A);
     await a.opened;
-    a.socket.send('x'.repeat(2048));
+    a.socket.send('x'.repeat(128 * 1024 + 1));
     expect(await a.closed).toBe(1009);
+    expect((await fetch(`${base}/health`)).status).toBe(200);
+  });
+
+  it('forwards a note of the longest allowed length', async () => {
+    await putLinks({ [TOKEN_A]: 'A' });
+    const dm = connect(`${base}/ws`, [RELAY_DM_PROTOCOL, DM_KEY]);
+    await dm.opened;
+    const a = player(TOKEN_A);
+    await a.opened;
+    // A control character takes six bytes in JSON, the most any may take.
+    const payload = { type: 'note', text: '\u0001'.repeat(PLAYER_NOTE_MAX) };
+    const note = JSON.stringify({ protocol: 3, from: 'player', payload });
+    a.socket.send(note);
+    expect(await dm.message((m) => m.includes('"note"'))).toBe(`A\n${note}`);
+  });
+
+  it.each(['Upgrade', 'close'])('answers a request target that is no URL with 400 (Connection: %s)', async (kind) => {
+    const { promise, resolve, reject } = Promise.withResolvers<string>();
+    const socket = connectTcp((relay.server.address() as AddressInfo).port, '127.0.0.1', () =>
+      socket.write(`GET //ws:99999/ HTTP/1.1\r\nHost: x\r\nConnection: ${kind}\r\nUpgrade: websocket\r\n\r\n`),
+    );
+    socket.once('data', (data) => resolve(data.toString()));
+    socket.once('error', reject);
+    expect(await promise).toMatch(/^HTTP\/1\.1 400 /);
+    socket.destroy();
     expect((await fetch(`${base}/health`)).status).toBe(200);
   });
 
